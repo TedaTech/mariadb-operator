@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/command"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
+	replicationctrl "github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/replication"
 	podobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	stsobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
@@ -65,7 +67,10 @@ func (r *MariaDBReconciler) reconcileReplicaRecovery(ctx context.Context, mariad
 			return result, err
 		}
 	}
-	replicasToRecover := getReplicasToRecover(mariadb, logger)
+	replicasToRecover := mergeReplicasToRecover(
+		getReplicasToRecover(mariadb, logger),
+		r.getEmptyReplicasToRestore(ctx, mariadb, logger),
+	)
 	logger = logger.
 		WithValues("replicas", replicasToRecover)
 
@@ -451,6 +456,56 @@ func getReplicasToRecover(mdb *mariadbv1alpha1.MariaDB, logger logr.Logger) []st
 	sort.Slice(replicas, func(i, j int) bool {
 		return replicas[i] < replicas[j]
 	})
+	return replicas
+}
+
+func (r *MariaDBReconciler) getEmptyReplicasToRestore(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
+	logger logr.Logger) []string {
+	if !replicationctrl.RestoresEmptyReplicasFromBackup(mdb) || mdb.Status.CurrentPrimaryPodIndex == nil {
+		return nil
+	}
+	var replicas []string
+	for i := 0; i < int(mdb.Spec.Replicas); i++ {
+		if i == *mdb.Status.CurrentPrimaryPodIndex {
+			continue
+		}
+		pod := stsobj.PodName(mdb.ObjectMeta, i)
+		if mdb.IsReplicaBeingRecovered(pod) {
+			replicas = append(replicas, pod)
+			continue
+		}
+		needsRestore, err := r.replicaNeedsBackupRestore(ctx, mdb, i)
+		if err != nil {
+			logger.V(1).Info("error checking whether replica needs a backup restore", "err", err, "replica", pod)
+			continue
+		}
+		if needsRestore {
+			logger.Info("Replica has an empty datadir, restoring it from a PhysicalBackup", "replica", pod)
+			replicas = append(replicas, pod)
+		}
+	}
+	return replicas
+}
+
+func (r *MariaDBReconciler) replicaNeedsBackupRestore(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, podIndex int) (bool, error) {
+	client, err := sql.NewInternalClientWithPodIndex(ctx, mdb, r.RefResolver, podIndex)
+	if err != nil {
+		return false, fmt.Errorf("error getting SQL client: %v", err)
+	}
+	defer client.Close()
+	return replicationctrl.ReplicaNeedsBackupRestore(ctx, mdb, client)
+}
+
+func mergeReplicasToRecover(replicaSets ...[]string) []string {
+	var replicas []string
+	for _, set := range replicaSets {
+		for _, replica := range set {
+			if !slices.Contains(replicas, replica) {
+				replicas = append(replicas, replica)
+			}
+		}
+	}
+	slices.Sort(replicas)
 	return replicas
 }
 

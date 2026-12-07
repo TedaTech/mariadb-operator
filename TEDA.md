@@ -81,6 +81,7 @@ in CI until 2026-08-21 — see its section.
 | 14 | `fix(replication): configure the primary at least once on a fresh cluster` | matches upstream [#1692](https://github.com/mariadb-operator/mariadb-operator/issues/1692) and [#1730](https://github.com/mariadb-operator/mariadb-operator/issues/1730) (both open); a regression in this fork's own commit 4, caught by CI on 2026-08-21 |
 | 15 | `fix(binlog): archive binary logs whose numbering restarted` | [#1815](https://github.com/mariadb-operator/mariadb-operator/issues/1815) (open, no fix); upstream [PR #1883](https://github.com/mariadb-operator/mariadb-operator/pull/1883), in 26.10.1, removes the `RESET MASTER` that triggered it on replica configuration, not every restart |
 | 16 | ~~`fix(replication): set MASTER_USE_GTID=slave_pos when demoting`~~ | **dropped in 26.10.2**: upstream [PR #1941](https://github.com/mariadb-operator/mariadb-operator/pull/1941) merged as `e071201b` |
+| 17 | `fix(replication): restore an empty replica from a PhysicalBackup instead of replicating from GTID ''` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -353,6 +354,23 @@ restart is detected when the local file named `lastArchivedBinaryLog` no longer
 matches the archived one (end position, last event time), or is gone while
 newer numbers are lower. Either resets the archival status, the same as a
 `server_id` change, so a restarted sequence is not skipped by number.
+
+### 14 — a rebuilt replica replays the whole binary log (commit 17)
+
+Deleting a replica's PVC and Pod to rebuild it brings the Pod back on an empty
+datadir. Nothing runs `pb-init` for it: that happens on initial bootstrap, on
+scale-out, and in replica recovery, and recovery only starts once a replication
+error has outlived `errorDurationThreshold`. The steady-state replication path
+configures the empty Pod at GTID `''`, so it replays the primary's binary log
+from the start and stops on Error 1133 at the first `GRANT` to a user that only
+exists in the primary's base data. Liveness fails, the Pod crash-loops, and
+only after five minutes does recovery restore it.
+
+With `replica.bootstrapFrom` and `replica.recovery.enabled` set on a cluster
+whose replication is already configured, a non-primary Pod that has no replica
+connection and an empty `gtid_current_pos` is now restored by replica recovery
+straight away, and the replication path no longer configures it. Without
+either field the behaviour is unchanged.
 
 ## Evidence
 

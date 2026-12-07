@@ -231,3 +231,89 @@ func TestShouldSkipPrimaryReconciliation(t *testing.T) {
 // Once the promotion is committed, status.currentPrimaryPodIndex names the NEW primary. A
 // phase that demotes "the current primary" by reading the status would then demote the node
 // it just promoted, so the switchover pins where it started from instead.
+
+func TestReplicaNeedsBackupRestore(t *testing.T) {
+	rebuildable := func() *mariadbv1alpha1.MariaDB {
+		mdb := freshMariadbWithReplication()
+		mdb.Spec.Replication.Replica = mariadbv1alpha1.ReplicaReplication{
+			ReplicaBootstrapFrom: &mariadbv1alpha1.ReplicaBootstrapFrom{
+				PhysicalBackupTemplateRef: mariadbv1alpha1.LocalObjectReference{Name: "physicalbackup-tpl"},
+			},
+			ReplicaRecovery: &mariadbv1alpha1.ReplicaRecovery{Enabled: true},
+		}
+		conditions.SetReplicationConfigured(&mdb.Status)
+		return mdb
+	}
+
+	tests := []struct {
+		name                string
+		mdb                 func() *mariadbv1alpha1.MariaDB
+		isReplicaConfigured bool
+		gtidCurrentPos      string
+		want                bool
+	}{
+		{
+			name:                "empty datadir with bootstrapFrom is restored, never configured at GTID ''",
+			mdb:                 rebuildable,
+			isReplicaConfigured: false,
+			gtidCurrentPos:      "",
+			want:                true,
+		},
+		{
+			name: "empty datadir without bootstrapFrom keeps configuring at GTID ''",
+			mdb: func() *mariadbv1alpha1.MariaDB {
+				mdb := rebuildable()
+				mdb.Spec.Replication.Replica.ReplicaBootstrapFrom = nil
+				return mdb
+			},
+			isReplicaConfigured: false,
+			gtidCurrentPos:      "",
+			want:                false,
+		},
+		{
+			name: "empty datadir with replica recovery disabled keeps configuring",
+			mdb: func() *mariadbv1alpha1.MariaDB {
+				mdb := rebuildable()
+				mdb.Spec.Replication.Replica.ReplicaRecovery = nil
+				return mdb
+			},
+			isReplicaConfigured: false,
+			gtidCurrentPos:      "",
+			want:                false,
+		},
+		{
+			name: "initial bootstrap keeps configuring",
+			mdb: func() *mariadbv1alpha1.MariaDB {
+				mdb := rebuildable()
+				mdb.Status.Conditions = nil
+				return mdb
+			},
+			isReplicaConfigured: false,
+			gtidCurrentPos:      "",
+			want:                false,
+		},
+		{
+			name:                "replica already replicating at an empty position is left alone",
+			mdb:                 rebuildable,
+			isReplicaConfigured: true,
+			gtidCurrentPos:      "",
+			want:                false,
+		},
+		{
+			name:                "unconfigured replica holding data is configured",
+			mdb:                 rebuildable,
+			isReplicaConfigured: false,
+			gtidCurrentPos:      "0-10-42",
+			want:                false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := replicaNeedsBackupRestore(tt.mdb(), tt.isReplicaConfigured, tt.gtidCurrentPos)
+			if got != tt.want {
+				t.Errorf("replicaNeedsBackupRestore() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
