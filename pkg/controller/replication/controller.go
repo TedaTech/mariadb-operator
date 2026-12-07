@@ -351,6 +351,18 @@ func (r *ReplicationReconciler) ReconcileReplicationInPod(ctx context.Context, r
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
+	if !opts.forceReplicaConfiguration {
+		needsRestore, err := ReplicaNeedsBackupRestore(ctx, req.mariadb, client)
+		if err != nil {
+			logger.V(1).Info("error checking whether replica needs a backup restore", "err", err, "pod", pod)
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+		if needsRestore {
+			logger.Info("Replica has an empty datadir, waiting for replica recovery to restore it from a PhysicalBackup", "pod", pod)
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+	}
+
 	replicaOpts, err := r.getReplicaOpts(ctx, req, pod, podIndex, logger, reconcilePodOpts...)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("error getting replica opts: %v", err)
@@ -513,4 +525,29 @@ func shouldSkipPrimaryReconciliation(mariadb *mariadbv1alpha1.MariaDB, replRoles
 		return false
 	}
 	return role == mariadbv1alpha1.ReplicationRolePrimary
+}
+
+func ReplicaNeedsBackupRestore(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB, client *sql.Client) (bool, error) {
+	if !RestoresEmptyReplicasFromBackup(mariadb) {
+		return false, nil
+	}
+	isReplicaConfigured, err := client.IsReplicaConfigured(ctx)
+	if err != nil {
+		return false, err
+	}
+	gtidCurrentPos, err := client.GtidCurrentPos(ctx)
+	if err != nil {
+		return false, fmt.Errorf("error getting gtid_current_pos: %v", err)
+	}
+	return replicaNeedsBackupRestore(mariadb, isReplicaConfigured, gtidCurrentPos), nil
+}
+
+func replicaNeedsBackupRestore(mariadb *mariadbv1alpha1.MariaDB, isReplicaConfigured bool, gtidCurrentPos string) bool {
+	return RestoresEmptyReplicasFromBackup(mariadb) && !isReplicaConfigured && gtidCurrentPos == ""
+}
+
+func RestoresEmptyReplicasFromBackup(mariadb *mariadbv1alpha1.MariaDB) bool {
+	replication := ptr.Deref(mariadb.Spec.Replication, mariadbv1alpha1.Replication{})
+	return replication.Replica.ReplicaBootstrapFrom != nil && mariadb.IsReplicaRecoveryEnabled() &&
+		mariadb.HasConfiguredReplication() && !mariadb.IsMultiClusterReplica()
 }

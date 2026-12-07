@@ -980,6 +980,14 @@ func (c Client) ReplicaMasterHost(ctx context.Context) (string, error) {
 	return row["Master_Host"], nil
 }
 
+func (c Client) IsReplicaConfigured(ctx context.Context) (bool, error) {
+	rows, err := c.QueryColumnMaps(ctx, "SHOW REPLICA STATUS")
+	if err != nil {
+		return false, fmt.Errorf("error getting replica status: %v", err)
+	}
+	return len(rows) > 0 && rows[0]["Master_Host"] != "", nil
+}
+
 // See: https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/show/show-replica-status
 func (c Client) ReplicaStatus(ctx context.Context, logger logr.Logger,
 	replOpts ...ReplicationOpt) (*mariadbv1alpha1.ReplicaStatusVars, error) {
