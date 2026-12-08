@@ -90,7 +90,7 @@ func renderPodTemplate(t *testing.T, pitr *mariadbv1alpha1.PointInTimeRecovery) 
 	}
 	rendered, err := json.MarshalIndent(sts.Spec.Template, "", "  ")
 	if err != nil {
-		t.Fatalf("unexpected error marshalling pod template: %v", err)
+		t.Fatalf("unexpected error marshaling pod template: %v", err)
 	}
 	return append(rendered, '\n')
 }
