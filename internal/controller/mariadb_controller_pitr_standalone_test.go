@@ -9,6 +9,7 @@ import (
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -145,5 +146,25 @@ func TestSurfaceReplayBinlogsFailure(t *testing.T) {
 				t.Error("IsReplayingBinlogs() = false, want true so Ready reports the failure")
 			}
 		})
+	}
+}
+
+func TestWarnSkippedBinlogReplay(t *testing.T) {
+	recorder := events.NewFakeRecorder(1)
+	r := &MariaDBReconciler{Recorder: recorder}
+	mdb := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: "default"}}
+	pitr := &mariadbv1alpha1.PointInTimeRecovery{ObjectMeta: metav1.ObjectMeta{Name: "pitr", Namespace: "default"}}
+
+	r.warnSkippedBinlogReplay(mdb, pitr, errors.New("binlogs for server server-10 not found: no binlogs available"))
+
+	select {
+	case event := <-recorder.Events:
+		for _, want := range []string{"Warning", mariadbv1alpha1.ReasonBinlogReplaySkipped, "server-10"} {
+			if !strings.Contains(event, want) {
+				t.Errorf("event %q does not contain %q", event, want)
+			}
+		}
+	default:
+		t.Fatal("no event recorded")
 	}
 }

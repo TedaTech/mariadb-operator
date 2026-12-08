@@ -40,6 +40,16 @@ func SetReplayBinlogsError(c Conditioner, msg string) {
 	})
 }
 
+func SetReplayBinlogsSkippedWithCause(c Conditioner, cause string) {
+	SetReplayBinlogsSkipped(c)
+	c.SetCondition(metav1.Condition{
+		Type:    mariadbv1alpha1.ConditionTypeBinlogReplayIncomplete,
+		Status:  metav1.ConditionTrue,
+		Reason:  mariadbv1alpha1.ConditionReasonReplayBinlogsSkipped,
+		Message: fmt.Sprintf("Binlog replay skipped, transactions after the backup may be missing: %s", cause),
+	})
+}
+
 func SetReplayBinlogsSkipped(c Conditioner) {
 	c.SetCondition(metav1.Condition{
 		Type:    mariadbv1alpha1.ConditionTypeBinlogsReplayed,

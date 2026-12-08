@@ -85,6 +85,7 @@ in CI until 2026-08-21 — see its section.
 | 18 | `fix(builder): mount the S3 CA whenever one is referenced, not only with TLS` | not filed |
 | 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
 | 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
+| 21 | `fix(pitr): warn when a non-strict restore skips the binlog replay` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -416,6 +417,15 @@ restarted until its backoff ran out and the MariaDB stayed `Ready=False`
 `ErrNothingToReplay` for that shape. The controller marks the binlogs
 replayed without a Job, the `pitr` command writes an empty target file, and
 the replay script exits 0 on an empty target file.
+
+### 18 — a non-strict restore that skips the replay looks healthy (commit 21)
+
+With `strictMode: false` and no archived binary logs for the backup's server
+(`binlogs for server server-10 not found`), the replay is skipped and
+`BinlogsReplayed=True` with reason `ReplayBinlogsSkipped`: the MariaDB is
+`Ready` with no sign that transactions after the backup may be missing. The
+skip stays, but it now emits a `BinlogReplaySkipped` Warning event and sets
+`BinlogReplayIncomplete=True` with the cause.
 
 ## Evidence
 

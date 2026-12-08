@@ -5,7 +5,9 @@ const (
 	ConditionTypeBackupRestored  string = "BackupRestored"
 	ConditionTypeBinlogsArchived string = "BinlogsArchived"
 	ConditionTypeBinlogsReplayed string = "BinlogsReplayed"
-	ConditionTypePrimarySwitched string = "PrimarySwitched"
+	// ConditionTypeBinlogReplayIncomplete indicates that a non-strict point-in-time restore skipped the binlog replay.
+	ConditionTypeBinlogReplayIncomplete string = "BinlogReplayIncomplete"
+	ConditionTypePrimarySwitched        string = "PrimarySwitched"
 	// ConditionTypeGaleraReady indicates that the cluster is healthy.
 	ConditionTypeGaleraReady string = "GaleraReady"
 	// ConditionTypeGaleraConfigured indicates that the cluster has been successfully configured.

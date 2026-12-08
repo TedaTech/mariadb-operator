@@ -142,7 +142,9 @@ func (r *MariaDBReconciler) finishWithoutReplay(ctx context.Context, mdb *mariad
 		if mdb.HasSkippedBinlogReplay() {
 			return true, nil
 		}
-		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) { condition.SetReplayBinlogsSkipped(status) }
+		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) {
+			condition.SetReplayBinlogsSkippedWithCause(status, cause.Error())
+		}
 	default:
 		return false, nil
 	}
@@ -272,7 +274,8 @@ func (r *MariaDBReconciler) reconcileReplayBinlogsError(ctx context.Context, mar
 		}
 		if errors.Is(err, binlog.ErrNoBinlogs) && !pitr.Spec.StrictMode {
 			logger.Info("No binlogs available and strict mode is disabled. Skipping binlog replay...", "err", err)
-			return ctrl.Result{}, errSkipBinlogReplay
+			r.warnSkippedBinlogReplay(mariadb, pitr, err)
+			return ctrl.Result{}, fmt.Errorf("%w: %v", errSkipBinlogReplay, err)
 		}
 		errMsg := fmt.Sprintf("Invalid binary log timeline: %v", err)
 		logger.Error(err, errMsg)
@@ -288,6 +291,13 @@ func (r *MariaDBReconciler) reconcileReplayBinlogsError(ctx context.Context, mar
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *MariaDBReconciler) warnSkippedBinlogReplay(mariadb *mariadbv1alpha1.MariaDB, pitr *mariadbv1alpha1.PointInTimeRecovery,
+	cause error) {
+	r.Recorder.Eventf(mariadb, pitr, corev1.EventTypeWarning, mariadbv1alpha1.ReasonBinlogReplaySkipped,
+		mariadbv1alpha1.ReasonBinlogReplaySkipped,
+		"Binlog replay skipped in non-strict mode, transactions after the backup may be missing: %v", cause)
 }
 
 func (r *MariaDBReconciler) validateBinlogTimeline(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, startGtid *replication.Gtid,
