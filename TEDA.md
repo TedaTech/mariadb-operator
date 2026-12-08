@@ -30,7 +30,7 @@ And one more, found in production on 2026-10-06: **binary logs whose numbering
 restarted are never archived**, while the archiver reports success. See commit
 15.
 
-Base: upstream tag `v26.10.2`. Working branch: `teda/26.10.2`.
+Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
 Everything here is a bug fix against upstream behaviour. There are no new API
@@ -549,12 +549,21 @@ nothing else in the repo triggers on that pattern. The ghcr package must stay
 cluster's `spec.replication.agent.image` and `initContainer.image`, and those
 Pods run in tenant namespaces that hold no pull secret.
 
+## Branch naming
+
+- `teda/<upstream-version>` is a release line: a long-lived base that
+  `<upstream-version>-teda.N` tags are cut from. Only release lines use `teda/`.
+- Feature and fix branches use the conventional-commit type as prefix:
+  `fix/<slug>`, `feat/<slug>`, `chore/<slug>`. They open PRs into the release
+  line. `docs/<slug>` cannot be used while the upstream-inherited `docs` branch
+  exists; use `chore/` for documentation changes.
+
 ## Rebasing onto a newer upstream release
 
 1. Check each row above first — a fixed defect should be dropped, not carried.
    Verify against the new tag's source, not the issue's state; #1654 is closed
    and still broken.
-2. Branch `teda/<new-version>` from the new tag and cherry-pick the commits
+2. Branch the release line `teda/<new-version>` from the new tag and cherry-pick the commits
    from the table above, in order. They are deliberately one-per-defect so a
    partial rebase is meaningful.
 3. Re-run the kind drill. A rebase that compiles proves nothing here — every one
