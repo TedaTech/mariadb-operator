@@ -162,8 +162,20 @@ type startGtidSource string
 const (
 	startGtidFromVolumeSnapshot startGtidSource = "VolumeSnapshot"
 	startGtidFromAgent          startGtidSource = "agent"
-	startGtidFromDataDir        startGtidSource = "data directory"
+	startGtidFromRestoredServer startGtidSource = "restored server"
 )
+
+type gtidCurrentPosReader interface {
+	GtidCurrentPos(ctx context.Context) (string, error)
+}
+
+func readRestoredServerStartGtid(ctx context.Context, server gtidCurrentPosReader) (string, error) {
+	gtid, err := server.GtidCurrentPos(ctx)
+	if err != nil {
+		return "", fmt.Errorf("error getting gtid_current_pos: %v", err)
+	}
+	return gtid, nil
+}
 
 func startGtidSourceFor(mdb *mariadbv1alpha1.MariaDB) startGtidSource {
 	if mdb.Spec.BootstrapFrom != nil && mdb.Spec.BootstrapFrom.VolumeSnapshotRef != nil {
@@ -172,7 +184,7 @@ func startGtidSourceFor(mdb *mariadbv1alpha1.MariaDB) startGtidSource {
 	if mdb.IsHAEnabled() {
 		return startGtidFromAgent
 	}
-	return startGtidFromDataDir
+	return startGtidFromRestoredServer
 }
 
 func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
@@ -217,17 +229,13 @@ func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alph
 		}
 		logger.V(1).Info("Got GTID from agent", "gtid", agentGtid)
 		rawGtid = agentGtid
-	case startGtidFromDataDir:
-		metaFile, err := client.DataDirFile(ctx, replication.MariaDBOperatorFileName)
+	case startGtidFromRestoredServer:
+		serverGtid, err := readRestoredServerStartGtid(ctx, client)
 		if err != nil {
-			return nil, fmt.Errorf("error reading %s from the data directory: %v", replication.MariaDBOperatorFileName, err)
+			return nil, err
 		}
-		dataDirGtid, err := replication.ParseRawGtidInMetaFile([]byte(metaFile))
-		if err != nil {
-			return nil, fmt.Errorf("error parsing %s: %v", replication.MariaDBOperatorFileName, err)
-		}
-		logger.V(1).Info("Got GTID from the data directory", "gtid", dataDirGtid)
-		rawGtid = dataDirGtid
+		logger.V(1).Info("Got GTID from the restored server", "gtid", serverGtid)
+		rawGtid = serverGtid
 	default:
 		return nil, fmt.Errorf("unsupported start GTID source %q", source)
 	}

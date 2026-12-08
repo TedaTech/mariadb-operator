@@ -86,6 +86,7 @@ in CI until 2026-08-21 — see its section.
 | 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
 | 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
 | 21 | `fix(pitr): warn when a non-strict restore skips the binlog replay` | not filed |
+| 22 | `fix(pitr): read a standalone restore's start GTID from gtid_current_pos` — corrects 19 | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -401,9 +402,8 @@ must be enabled`, no binlog was replayed, and the MariaDB still reported
 `Ready=True` because the failure came before any condition was set. Seen on
 2026-12-08 restoring gruntjes-production backups into a single instance.
 
-A standalone restore now reads `mariadb-operator.info`, which the physical
-restore copies into the data directory, through SQL
-(`LOAD_FILE(CONCAT(@@global.datadir, …))`). HA clusters still ask the agent.
+A standalone restore now reads its start GTID through SQL; commit 22 changed
+how (section 19). HA clusters still ask the agent.
 Any error while replaying is recorded as `BinlogsReplayed=False` with reason
 `ReplayBinlogsError`, which turns `Ready` false.
 
@@ -426,6 +426,28 @@ With `strictMode: false` and no archived binary logs for the backup's server
 `Ready` with no sign that transactions after the backup may be missing. The
 skip stays, but it now emits a `BinlogReplaySkipped` Warning event and sets
 `BinlogReplayIncomplete=True` with the cause.
+
+### 19 — `LOAD_FILE` is disabled on our image (commit 22)
+
+Commit 19 read `mariadb-operator.info` with
+`LOAD_FILE(CONCAT(@@global.datadir, …))`. `mariadb:11.8.5` runs with
+`@@secure_file_priv` NULL, which disables `LOAD_FILE`, so every reconcile of a
+standalone restore failed with `LOAD_FILE returned NULL` (258 times in 2
+minutes, `BinlogsReplayed=False`, 2026-12-08) while `SELECT
+@@gtid_current_pos` on the same instance returned the right start GTID,
+`0-11-1779`.
+
+The standalone path now reads `@@gtid_current_pos`. That is the variable
+`mariadb-backup` itself writes into `mariadb_backup_binlog_info`, which the
+backup copies to `mariadb-operator.info` and the agent serves to HA clusters.
+After the restore the server has no binary logs, so `gtid_binlog_pos` is
+empty and `gtid_current_pos` is the restored `mysql.gtid_slave_pos`. That
+equals the file whenever the backup came from a replica, which is what
+`target: PreferReplica` picks on every PITR cluster we run. A backup taken on
+a primary carries the `gtid_slave_pos` that promotion reset to empty, and the
+replay fails with `GTID not found` instead of starting from a wrong position;
+if that reset failed, the position is stale and the replay starts too early. Only
+the controller changed; Pod templates and data-plane images did not.
 
 ## Evidence
 

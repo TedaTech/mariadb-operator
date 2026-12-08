@@ -911,18 +911,6 @@ func (c *Client) ResetBinlogState(ctx context.Context, binlogState string) error
 	return nil
 }
 
-func (c *Client) DataDirFile(ctx context.Context, fileName string) (string, error) {
-	var contents sql.NullString
-	if err := c.db.QueryRowContext(ctx, "SELECT LOAD_FILE(CONCAT(@@global.datadir, ?));", fileName).Scan(&contents); err != nil {
-		return "", err
-	}
-	if !contents.Valid {
-		return "", fmt.Errorf("LOAD_FILE returned NULL for %s: the file is missing or unreadable, "+
-			"the user lacks the FILE privilege, or secure_file_priv excludes the data directory", fileName)
-	}
-	return contents.String, nil
-}
-
 func (c *Client) GtidCurrentPos(ctx context.Context) (string, error) {
 	return c.SystemVariable(ctx, "gtid_current_pos")
 }

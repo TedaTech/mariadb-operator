@@ -53,13 +53,64 @@ func TestStartGtidSourceFor(t *testing.T) {
 				BootstrapFrom: &mariadbv1alpha1.BootstrapFrom{},
 				Replicas:      1,
 			}},
-			want: startGtidFromDataDir,
+			want: startGtidFromRestoredServer,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := startGtidSourceFor(tt.mariadb); got != tt.want {
 				t.Errorf("startGtidSourceFor() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+type fakeRestoredServer struct {
+	gtidCurrentPos string
+	err            error
+}
+
+func (f fakeRestoredServer) GtidCurrentPos(context.Context) (string, error) {
+	return f.gtidCurrentPos, f.err
+}
+
+func TestReadRestoredServerStartGtid(t *testing.T) {
+	tests := []struct {
+		name    string
+		server  fakeRestoredServer
+		want    string
+		wantErr string
+	}{
+		{
+			name:   "the restored gtid_current_pos is the start GTID",
+			server: fakeRestoredServer{gtidCurrentPos: "0-11-1779"},
+			want:   "0-11-1779",
+		},
+		{
+			name:   "an empty gtid_current_pos is returned as is",
+			server: fakeRestoredServer{},
+			want:   "",
+		},
+		{
+			name:    "a failing query is reported",
+			server:  fakeRestoredServer{err: errors.New("connection refused")},
+			wantErr: "error getting gtid_current_pos: connection refused",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readRestoredServerStartGtid(context.Background(), tt.server)
+			if tt.wantErr != "" {
+				if err == nil || err.Error() != tt.wantErr {
+					t.Fatalf("error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("readRestoredServerStartGtid() = %q, want %q", got, tt.want)
 			}
 		})
 	}
