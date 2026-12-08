@@ -84,6 +84,7 @@ in CI until 2026-08-21 — see its section.
 | 17 | `fix(replication): restore an empty replica from a PhysicalBackup instead of replicating from GTID ''` | not filed |
 | 18 | `fix(builder): mount the S3 CA whenever one is referenced, not only with TLS` | not filed |
 | 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
+| 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -404,6 +405,17 @@ restore copies into the data directory, through SQL
 (`LOAD_FILE(CONCAT(@@global.datadir, …))`). HA clusters still ask the agent.
 Any error while replaying is recorded as `BinlogsReplayed=False` with reason
 `ReplayBinlogsError`, which turns `Ready` false.
+
+### 17 — a replay with nothing to apply fails (commit 20)
+
+When the restored backup's GTID was the last archived GTID, the timeline held
+one binary log ending at that GTID, and `mariadb-binlog --start-position`
+failed with `Binary logs never reached expected GTID state`. The replay Job
+restarted until its backoff ran out and the MariaDB stayed `Ready=False`
+(restore test, 2026-12-08, `0-11-1779`). `BuildTimeline` now returns
+`ErrNothingToReplay` for that shape. The controller marks the binlogs
+replayed without a Job, the `pitr` command writes an empty target file, and
+the replay script exits 0 on an empty target file.
 
 ## Evidence
 

@@ -17,8 +17,9 @@ import (
 )
 
 var (
-	BinlogIndexV1 = "v1"
-	ErrNoBinlogs  = errors.New("no binlogs available")
+	BinlogIndexV1      = "v1"
+	ErrNoBinlogs       = errors.New("no binlogs available")
+	ErrNothingToReplay = errors.New("the start GTID is the last archived GTID, nothing to replay")
 )
 
 type BinlogIndex struct {
@@ -137,6 +138,9 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 	}
 	if len(binlogs) == 0 {
 		return nil, ErrNoBinlogs
+	}
+	if len(binlogs) == 1 && binlogs[0].LastGtid.Equal(startGtid) {
+		return nil, ErrNothingToReplay
 	}
 	if !hasReachedTargetTime {
 		if strictMode {

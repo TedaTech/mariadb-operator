@@ -144,6 +144,14 @@ var RootCmd = &cobra.Command{
 
 		logger.Info("Building binlog timeline")
 		binlogMetas, err := binlogIndex.BuildTimeline(startGtid, targetTime, strictMode, logger.WithName("binlog-timeline"))
+		if errors.Is(err, binlog.ErrNothingToReplay) {
+			logger.Info("Nothing to replay, writing an empty target file", "file-path", targetFilePath)
+			if err := writeTargetFile(nil); err != nil {
+				logger.Error(err, "Error writing target file")
+				os.Exit(1)
+			}
+			return
+		}
 		if err != nil {
 			logger.Error(err, "Error getting binlog timeline")
 			os.Exit(1)

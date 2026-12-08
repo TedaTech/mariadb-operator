@@ -35,7 +35,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-var errSkipBinlogReplay = errors.New("skip binlog replay")
+var (
+	errSkipBinlogReplay = errors.New("skip binlog replay")
+	errNothingToReplay  = errors.New("nothing to replay")
+)
 
 func (r *MariaDBReconciler) reconcilePITR(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
 	return r.surfaceReplayBinlogsFailure(ctx, mdb, r.replayBinlogs)
@@ -73,16 +76,8 @@ func (r *MariaDBReconciler) replayBinlogs(ctx context.Context, mdb *mariadbv1alp
 	if !mdb.IsReplayingBinlogs() || mdb.ReplayBinlogsError() != nil {
 		result, err := r.reconcileReplayBinlogsError(ctx, mdb, logger)
 
-		if errors.Is(err, errSkipBinlogReplay) {
-			if !mdb.HasSkippedBinlogReplay() {
-				if err := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
-					condition.SetReplayBinlogsSkipped(status)
-					return nil
-				}); err != nil {
-					return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
-				}
-			}
-			return ctrl.Result{}, nil
+		if finished, finishErr := r.finishWithoutReplay(ctx, mdb, err, logger); finished {
+			return ctrl.Result{}, finishErr
 		}
 		if !result.IsZero() || err != nil {
 			return result, err
@@ -134,6 +129,30 @@ func (r *MariaDBReconciler) replayBinlogs(ctx context.Context, mdb *mariadbv1alp
 		return ctrl.Result{}, fmt.Errorf("error cleaning up PITR stating PVC: %v", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *MariaDBReconciler) finishWithoutReplay(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, cause error,
+	logger logr.Logger) (bool, error) {
+	var setCondition func(*mariadbv1alpha1.MariaDBStatus)
+	switch {
+	case errors.Is(cause, errNothingToReplay):
+		logger.Info("Start GTID is the last archived GTID. Nothing to replay")
+		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) { condition.SetReplayedBinlogs(status) }
+	case errors.Is(cause, errSkipBinlogReplay):
+		if mdb.HasSkippedBinlogReplay() {
+			return true, nil
+		}
+		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) { condition.SetReplayBinlogsSkipped(status) }
+	default:
+		return false, nil
+	}
+	if err := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
+		setCondition(status)
+		return nil
+	}); err != nil {
+		return true, fmt.Errorf("error patching MariaDB status: %v", err)
+	}
+	return true, nil
 }
 
 type startGtidSource string
@@ -248,6 +267,9 @@ func (r *MariaDBReconciler) reconcileReplayBinlogsError(ctx context.Context, mar
 
 	logger.Info("Validating binlog timeline")
 	if err := r.validateBinlogTimeline(ctx, mariadb, startGtid, pitr.Spec.StrictMode, storageClient, logger); err != nil {
+		if errors.Is(err, binlog.ErrNothingToReplay) {
+			return ctrl.Result{}, errNothingToReplay
+		}
 		if errors.Is(err, binlog.ErrNoBinlogs) && !pitr.Spec.StrictMode {
 			logger.Info("No binlogs available and strict mode is disabled. Skipping binlog replay...", "err", err)
 			return ctrl.Result{}, errSkipBinlogReplay

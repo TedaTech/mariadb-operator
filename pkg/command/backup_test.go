@@ -1521,6 +1521,7 @@ func TestMariadbBinlogArgs(t *testing.T) {
 			},
 			wantArgs: []string{
 				"set -euo pipefail",
+				"if [ -f '/binlogs/file' ] && [ ! -s '/binlogs/file' ]; then echo '💾 No binlogs to replay'; exit 0; fi",
 				"echo 💾 Restoring binlogs",
 				fmt.Sprintf(
 					"TZ=UTC mariadb-binlog --start-position=\"%s\" --stop-datetime=\"%s\" $(cat '/binlogs/file') | mariadb --binary-mode %s",
@@ -1554,6 +1555,7 @@ func TestMariadbBinlogArgs(t *testing.T) {
 			},
 			wantArgs: []string{
 				"set -euo pipefail",
+				"if [ -f '/binlogs/file' ] && [ ! -s '/binlogs/file' ]; then echo '💾 No binlogs to replay'; exit 0; fi",
 				"echo 💾 Restoring binlogs",
 				fmt.Sprintf(
 					"TZ=UTC mariadb-binlog --start-position=\"%s\" --stop-datetime=\"%s\" $(cat '/binlogs/file') | mariadb --binary-mode %s %s",
@@ -1588,6 +1590,7 @@ func TestMariadbBinlogArgs(t *testing.T) {
 			},
 			wantArgs: []string{
 				"set -euo pipefail",
+				"if [ -f '/binlogs/file' ] && [ ! -s '/binlogs/file' ]; then echo '💾 No binlogs to replay'; exit 0; fi",
 				"echo 💾 Restoring binlogs",
 				fmt.Sprintf(
 					"TZ=UTC mariadb-binlog --start-position=\"%s\" --stop-datetime=\"%s\" $(cat '/binlogs/file') | "+
