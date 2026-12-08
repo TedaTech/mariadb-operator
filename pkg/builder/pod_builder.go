@@ -680,7 +680,7 @@ func maxscaleTLSVolumes(mxs *mariadbv1alpha1.MaxScale) ([]corev1.Volume, []corev
 }
 
 func s3Volumes(s3 *mariadbv1alpha1.S3) ([]corev1.Volume, []corev1.VolumeMount) {
-	if s3 != nil && s3.TLS != nil && s3.TLS.Enabled && s3.TLS.CASecretKeyRef != nil {
+	if s3 != nil && s3.TLS != nil && s3.TLS.CASecretKeyRef != nil {
 		return []corev1.Volume{
 			{
 				Name: S3PKI,

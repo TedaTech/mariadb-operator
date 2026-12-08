@@ -426,3 +426,44 @@ func TestBinlogIndexRecognisesLegacyEntries(t *testing.T) {
 		t.Error("Exists() = false for a binlog already indexed under its legacy key, want true")
 	}
 }
+
+func TestBuildTimelineNothingToReplay(t *testing.T) {
+	tests := []struct {
+		name       string
+		startGtid  string
+		strictMode bool
+		wantErr    error
+		wantPath   []string
+	}{
+		{
+			name:      "start GTID is the last archived GTID",
+			startGtid: "0-10-7",
+			wantErr:   ErrNothingToReplay,
+		},
+		{
+			name:       "start GTID is the last archived GTID - strict",
+			startGtid:  "0-10-7",
+			strictMode: true,
+			wantErr:    ErrNothingToReplay,
+		},
+		{
+			name:      "start GTID inside the last binlog still replays it",
+			startGtid: "0-10-6",
+			wantPath:  []string{"server-10/mariadb-repl-bin.000002"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			binlogIndex := mustParseTestFile(t, "single-binlog.yaml")
+			binlogs, err := binlogIndex.BuildTimeline(mustParseGtid(t, tt.startGtid), time.Now(), tt.strictMode, logr.Discard())
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				assert.False(t, errors.Is(err, ErrNoBinlogs))
+				assert.Nil(t, binlogs)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.wantPath, getBinlogTimeline(binlogs))
+		})
+	}
+}

@@ -35,9 +35,32 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-var errSkipBinlogReplay = errors.New("skip binlog replay")
+var (
+	errSkipBinlogReplay = errors.New("skip binlog replay")
+	errNothingToReplay  = errors.New("nothing to replay")
+)
 
 func (r *MariaDBReconciler) reconcilePITR(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
+	return r.surfaceReplayBinlogsFailure(ctx, mdb, r.replayBinlogs)
+}
+
+func (r *MariaDBReconciler) surfaceReplayBinlogsFailure(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
+	replay func(context.Context, *mariadbv1alpha1.MariaDB) (ctrl.Result, error)) (ctrl.Result, error) {
+	result, err := replay(ctx, mdb)
+	if err == nil || mdb.Spec.BootstrapFrom == nil || mdb.Spec.BootstrapFrom.PointInTimeRecoveryRef == nil ||
+		mdb.HasReplayedBinlogs() || mdb.HasSkippedBinlogReplay() {
+		return result, err
+	}
+	if patchErr := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
+		condition.SetReplayBinlogsError(status, err.Error())
+		return nil
+	}); patchErr != nil {
+		return result, errors.Join(err, fmt.Errorf("error patching MariaDB status: %v", patchErr))
+	}
+	return result, err
+}
+
+func (r *MariaDBReconciler) replayBinlogs(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithName("pitr")
 	shouldReconcile, err := r.shouldReconcilePITR(ctx, mdb, logger)
 	if err != nil {
@@ -53,23 +76,15 @@ func (r *MariaDBReconciler) reconcilePITR(ctx context.Context, mdb *mariadbv1alp
 	if !mdb.IsReplayingBinlogs() || mdb.ReplayBinlogsError() != nil {
 		result, err := r.reconcileReplayBinlogsError(ctx, mdb, logger)
 
-		if errors.Is(err, errSkipBinlogReplay) {
-			if !mdb.HasSkippedBinlogReplay() {
-				if err := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
-					condition.SetReplayBinlogsSkipped(status)
-					return nil
-				}); err != nil {
-					return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
-				}
-			}
-			return ctrl.Result{}, nil
+		if finished, finishErr := r.finishWithoutReplay(ctx, mdb, err, logger); finished {
+			return ctrl.Result{}, finishErr
 		}
 		if !result.IsZero() || err != nil {
 			return result, err
 		}
 	}
 
-	if !mdb.IsReplayingBinlogs() {
+	if !mdb.IsReplayingBinlogs() || mdb.ReplayBinlogsError() != nil {
 		logger.Info("Replaying binlogs")
 		if err := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
 			condition.SetReplayingBinlogs(status)
@@ -116,11 +131,61 @@ func (r *MariaDBReconciler) reconcilePITR(ctx context.Context, mdb *mariadbv1alp
 	return ctrl.Result{}, nil
 }
 
+func (r *MariaDBReconciler) finishWithoutReplay(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, cause error,
+	logger logr.Logger) (bool, error) {
+	var setCondition func(*mariadbv1alpha1.MariaDBStatus)
+	switch {
+	case errors.Is(cause, errNothingToReplay):
+		logger.Info("Start GTID is the last archived GTID. Nothing to replay")
+		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) { condition.SetReplayedBinlogs(status) }
+	case errors.Is(cause, errSkipBinlogReplay):
+		if mdb.HasSkippedBinlogReplay() {
+			return true, nil
+		}
+		setCondition = func(status *mariadbv1alpha1.MariaDBStatus) {
+			condition.SetReplayBinlogsSkippedWithCause(status, cause.Error())
+		}
+	default:
+		return false, nil
+	}
+	if err := r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
+		setCondition(status)
+		return nil
+	}); err != nil {
+		return true, fmt.Errorf("error patching MariaDB status: %v", err)
+	}
+	return true, nil
+}
+
+type startGtidSource string
+
+const (
+	startGtidFromVolumeSnapshot startGtidSource = "VolumeSnapshot"
+	startGtidFromAgent          startGtidSource = "agent"
+	startGtidFromDataDir        startGtidSource = "data directory"
+)
+
+func startGtidSourceFor(mdb *mariadbv1alpha1.MariaDB) startGtidSource {
+	if mdb.Spec.BootstrapFrom != nil && mdb.Spec.BootstrapFrom.VolumeSnapshotRef != nil {
+		return startGtidFromVolumeSnapshot
+	}
+	if mdb.IsHAEnabled() {
+		return startGtidFromAgent
+	}
+	return startGtidFromDataDir
+}
+
 func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
 	logger logr.Logger) (*replication.Gtid, error) {
-	var rawGtid string
+	client, err := sql.NewClientWithMariaDB(ctx, mdb, r.RefResolver)
+	if err != nil {
+		return nil, fmt.Errorf("error getting SQL client: %v", err)
+	}
+	defer client.Close()
 
-	if mdb.Spec.BootstrapFrom != nil && mdb.Spec.BootstrapFrom.VolumeSnapshotRef != nil {
+	var rawGtid string
+	switch source := startGtidSourceFor(mdb); source {
+	case startGtidFromVolumeSnapshot:
 		key := types.NamespacedName{
 			Name:      mdb.Spec.BootstrapFrom.VolumeSnapshotRef.Name,
 			Namespace: mdb.Namespace,
@@ -136,7 +201,7 @@ func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alph
 		}
 		logger.V(1).Info("Got GTID from VolumeSnapshot", "gtid", snapGtid, "snapshot", snapshot.Name)
 		rawGtid = snapGtid
-	} else {
+	case startGtidFromAgent:
 		if mdb.Status.CurrentPrimaryPodIndex == nil {
 			return nil, errors.New("status.currentPrimaryPodIndex must be set")
 		}
@@ -152,16 +217,23 @@ func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alph
 		}
 		logger.V(1).Info("Got GTID from agent", "gtid", agentGtid)
 		rawGtid = agentGtid
+	case startGtidFromDataDir:
+		metaFile, err := client.DataDirFile(ctx, replication.MariaDBOperatorFileName)
+		if err != nil {
+			return nil, fmt.Errorf("error reading %s from the data directory: %v", replication.MariaDBOperatorFileName, err)
+		}
+		dataDirGtid, err := replication.ParseRawGtidInMetaFile([]byte(metaFile))
+		if err != nil {
+			return nil, fmt.Errorf("error parsing %s: %v", replication.MariaDBOperatorFileName, err)
+		}
+		logger.V(1).Info("Got GTID from the data directory", "gtid", dataDirGtid)
+		rawGtid = dataDirGtid
+	default:
+		return nil, fmt.Errorf("unsupported start GTID source %q", source)
 	}
 	if rawGtid == "" {
 		return nil, errors.New("GTID not found")
 	}
-
-	client, err := sql.NewClientWithMariaDB(ctx, mdb, r.RefResolver)
-	if err != nil {
-		return nil, fmt.Errorf("error getting SQL client: %v", err)
-	}
-	defer client.Close()
 
 	domainId, err := client.GtidDomainId(ctx)
 	if err != nil {
@@ -197,9 +269,13 @@ func (r *MariaDBReconciler) reconcileReplayBinlogsError(ctx context.Context, mar
 
 	logger.Info("Validating binlog timeline")
 	if err := r.validateBinlogTimeline(ctx, mariadb, startGtid, pitr.Spec.StrictMode, storageClient, logger); err != nil {
+		if errors.Is(err, binlog.ErrNothingToReplay) {
+			return ctrl.Result{}, errNothingToReplay
+		}
 		if errors.Is(err, binlog.ErrNoBinlogs) && !pitr.Spec.StrictMode {
 			logger.Info("No binlogs available and strict mode is disabled. Skipping binlog replay...", "err", err)
-			return ctrl.Result{}, errSkipBinlogReplay
+			r.warnSkippedBinlogReplay(mariadb, pitr, err)
+			return ctrl.Result{}, fmt.Errorf("%w: %v", errSkipBinlogReplay, err)
 		}
 		errMsg := fmt.Sprintf("Invalid binary log timeline: %v", err)
 		logger.Error(err, errMsg)
@@ -215,6 +291,13 @@ func (r *MariaDBReconciler) reconcileReplayBinlogsError(ctx context.Context, mar
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *MariaDBReconciler) warnSkippedBinlogReplay(mariadb *mariadbv1alpha1.MariaDB, pitr *mariadbv1alpha1.PointInTimeRecovery,
+	cause error) {
+	r.Recorder.Eventf(mariadb, pitr, corev1.EventTypeWarning, mariadbv1alpha1.ReasonBinlogReplaySkipped,
+		mariadbv1alpha1.ReasonBinlogReplaySkipped,
+		"Binlog replay skipped in non-strict mode, transactions after the backup may be missing: %v", cause)
 }
 
 func (r *MariaDBReconciler) validateBinlogTimeline(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, startGtid *replication.Gtid,

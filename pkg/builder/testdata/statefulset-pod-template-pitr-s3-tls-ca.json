@@ -1,0 +1,460 @@
+{
+  "metadata": {
+    "name": "mariadb-pitr",
+    "namespace": "test",
+    "labels": {
+      "app.kubernetes.io/instance": "mariadb-pitr",
+      "app.kubernetes.io/name": "mariadb"
+    },
+    "annotations": {
+      "k8s.mariadb.com/mariadb": "mariadb-pitr",
+      "k8s.mariadb.com/replication": ""
+    }
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "config",
+        "projected": {
+          "sources": [
+            {
+              "configMap": {
+                "name": "mariadb-pitr-config-default",
+                "items": [
+                  {
+                    "key": "0-default.cnf",
+                    "path": "0-default.cnf"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "pki-s3",
+        "secret": {
+          "secretName": "platform-root-ca"
+        }
+      },
+      {
+        "name": "mariadb-config",
+        "emptyDir": {}
+      },
+      {
+        "name": "serviceaccount",
+        "projected": {
+          "sources": [
+            {
+              "serviceAccountToken": {
+                "path": "token"
+              }
+            },
+            {
+              "configMap": {
+                "name": "kube-root-ca.crt",
+                "items": [
+                  {
+                    "key": "ca.crt",
+                    "path": "ca.crt"
+                  }
+                ]
+              }
+            },
+            {
+              "downwardAPI": {
+                "items": [
+                  {
+                    "path": "namespace",
+                    "fieldRef": {
+                      "fieldPath": "metadata.namespace"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "initContainers": [
+      {
+        "name": "init",
+        "image": "mariadb-operator:test",
+        "args": [
+          "init",
+          "replication",
+          "--config-dir=/etc/mysql/mariadb.conf.d",
+          "--state-dir=/var/lib/mysql"
+        ],
+        "env": [
+          {
+            "name": "MYSQL_TCP_PORT",
+            "value": "0"
+          },
+          {
+            "name": "MARIADB_ROOT_HOST",
+            "value": "%"
+          },
+          {
+            "name": "CLUSTER_NAME",
+            "value": "cluster.local"
+          },
+          {
+            "name": "POD_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.name"
+              }
+            }
+          },
+          {
+            "name": "POD_NAMESPACE",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          },
+          {
+            "name": "POD_IP",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "status.podIP"
+              }
+            }
+          },
+          {
+            "name": "MARIADB_NAME",
+            "value": "mariadb-pitr"
+          },
+          {
+            "name": "MARIADB_REPL_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_GTID_STRICT_MODE",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_SEMI_SYNC_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_ROOT_PASSWORD",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": ""
+              }
+            }
+          },
+          {
+            "name": "MYSQL_INITDB_SKIP_TZINFO",
+            "value": "1"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "config",
+            "mountPath": "/etc/mysql/conf.d"
+          },
+          {
+            "name": "storage",
+            "mountPath": "/var/lib/mysql"
+          },
+          {
+            "name": "mariadb-config",
+            "mountPath": "/etc/mysql/mariadb.conf.d"
+          },
+          {
+            "name": "serviceaccount",
+            "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+          }
+        ]
+      }
+    ],
+    "containers": [
+      {
+        "name": "mariadb",
+        "ports": [
+          {
+            "name": "mariadb",
+            "containerPort": 0
+          }
+        ],
+        "env": [
+          {
+            "name": "MYSQL_TCP_PORT",
+            "value": "0"
+          },
+          {
+            "name": "MARIADB_ROOT_HOST",
+            "value": "%"
+          },
+          {
+            "name": "CLUSTER_NAME",
+            "value": "cluster.local"
+          },
+          {
+            "name": "POD_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.name"
+              }
+            }
+          },
+          {
+            "name": "POD_NAMESPACE",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          },
+          {
+            "name": "POD_IP",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "status.podIP"
+              }
+            }
+          },
+          {
+            "name": "MARIADB_NAME",
+            "value": "mariadb-pitr"
+          },
+          {
+            "name": "MARIADB_REPL_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_GTID_STRICT_MODE",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_SEMI_SYNC_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_ROOT_PASSWORD",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": ""
+              }
+            }
+          },
+          {
+            "name": "MYSQL_INITDB_SKIP_TZINFO",
+            "value": "1"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "config",
+            "mountPath": "/etc/mysql/conf.d"
+          },
+          {
+            "name": "pki-s3",
+            "mountPath": "/etc/s3/pki"
+          },
+          {
+            "name": "storage",
+            "mountPath": "/var/lib/mysql"
+          },
+          {
+            "name": "mariadb-config",
+            "mountPath": "/etc/mysql/mariadb.conf.d"
+          },
+          {
+            "name": "serviceaccount",
+            "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+          }
+        ],
+        "livenessProbe": {
+          "httpGet": {
+            "path": "/liveness",
+            "port": 0
+          },
+          "initialDelaySeconds": 20,
+          "timeoutSeconds": 5,
+          "periodSeconds": 10
+        },
+        "readinessProbe": {
+          "httpGet": {
+            "path": "/readiness",
+            "port": 0
+          },
+          "initialDelaySeconds": 20,
+          "timeoutSeconds": 5,
+          "periodSeconds": 10
+        },
+        "startupProbe": {
+          "httpGet": {
+            "path": "/liveness",
+            "port": 0
+          },
+          "initialDelaySeconds": 20,
+          "timeoutSeconds": 5,
+          "periodSeconds": 10
+        }
+      },
+      {
+        "name": "agent",
+        "image": "mariadb-operator:test",
+        "args": [
+          "agent",
+          "replication",
+          "--addr=:5555",
+          "--probe-addr=:0",
+          "--config-dir=/etc/mysql/mariadb.conf.d",
+          "--state-dir=/var/lib/mysql",
+          "--binary-log-archival"
+        ],
+        "ports": [
+          {
+            "name": "agent",
+            "containerPort": 5555
+          },
+          {
+            "name": "agent-probe",
+            "containerPort": 0
+          }
+        ],
+        "env": [
+          {
+            "name": "MYSQL_TCP_PORT",
+            "value": "0"
+          },
+          {
+            "name": "MARIADB_ROOT_HOST",
+            "value": "%"
+          },
+          {
+            "name": "CLUSTER_NAME",
+            "value": "cluster.local"
+          },
+          {
+            "name": "POD_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.name"
+              }
+            }
+          },
+          {
+            "name": "POD_NAMESPACE",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          },
+          {
+            "name": "POD_IP",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "status.podIP"
+              }
+            }
+          },
+          {
+            "name": "MARIADB_NAME",
+            "value": "mariadb-pitr"
+          },
+          {
+            "name": "MARIADB_REPL_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_GTID_STRICT_MODE",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_REPL_SEMI_SYNC_ENABLED",
+            "value": "true"
+          },
+          {
+            "name": "MARIADB_ROOT_PASSWORD",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": ""
+              }
+            }
+          },
+          {
+            "name": "MYSQL_INITDB_SKIP_TZINFO",
+            "value": "1"
+          },
+          {
+            "name": "AWS_ACCESS_KEY_ID",
+            "valueFrom": {
+              "secretKeyRef": {
+                "name": "s3-credentials",
+                "key": "access-key-id"
+              }
+            }
+          },
+          {
+            "name": "AWS_SECRET_ACCESS_KEY",
+            "valueFrom": {
+              "secretKeyRef": {
+                "name": "s3-credentials",
+                "key": "secret-access-key"
+              }
+            }
+          },
+          {
+            "name": "MARIADB_OPERATOR_S3_CA_PATH",
+            "value": "/etc/s3/pki/ca.crt"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "config",
+            "mountPath": "/etc/mysql/conf.d"
+          },
+          {
+            "name": "pki-s3",
+            "mountPath": "/etc/s3/pki"
+          },
+          {
+            "name": "storage",
+            "mountPath": "/var/lib/mysql"
+          },
+          {
+            "name": "mariadb-config",
+            "mountPath": "/etc/mysql/mariadb.conf.d"
+          },
+          {
+            "name": "serviceaccount",
+            "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount"
+          }
+        ],
+        "livenessProbe": {
+          "httpGet": {
+            "path": "/health",
+            "port": 0
+          }
+        },
+        "readinessProbe": {
+          "httpGet": {
+            "path": "/health",
+            "port": 0
+          }
+        }
+      }
+    ],
+    "restartPolicy": "Always",
+    "serviceAccountName": "mariadb-pitr",
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsUser": 999,
+      "runAsGroup": 999,
+      "runAsNonRoot": true,
+      "fsGroup": 999
+    }
+  }
+}

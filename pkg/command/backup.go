@@ -647,6 +647,10 @@ func (b *BackupCommand) mariadbBinlogArgs(mariadb *mariadbv1alpha1.MariaDB) ([]s
 
 	return []string{
 		"set -euo pipefail",
+		fmt.Sprintf(
+			"if [ -f '%[1]s' ] && [ ! -s '%[1]s' ]; then echo '💾 No binlogs to replay'; exit 0; fi",
+			b.TargetFilePath,
+		),
 		"echo 💾 Restoring binlogs",
 		// TODO: pass multiple --start-position
 		// See:

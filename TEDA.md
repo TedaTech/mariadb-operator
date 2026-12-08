@@ -82,6 +82,10 @@ in CI until 2026-08-21 — see its section.
 | 15 | `fix(binlog): archive binary logs whose numbering restarted` | [#1815](https://github.com/mariadb-operator/mariadb-operator/issues/1815) (open, no fix); upstream [PR #1883](https://github.com/mariadb-operator/mariadb-operator/pull/1883), in 26.10.1, removes the `RESET MASTER` that triggered it on replica configuration, not every restart |
 | 16 | ~~`fix(replication): set MASTER_USE_GTID=slave_pos when demoting`~~ | **dropped in 26.10.2**: upstream [PR #1941](https://github.com/mariadb-operator/mariadb-operator/pull/1941) merged as `e071201b` |
 | 17 | `fix(replication): restore an empty replica from a PhysicalBackup instead of replicating from GTID ''` | not filed |
+| 18 | `fix(builder): mount the S3 CA whenever one is referenced, not only with TLS` | not filed |
+| 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
+| 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
+| 21 | `fix(pitr): warn when a non-strict restore skips the binlog replay` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -371,6 +375,57 @@ whose replication is already configured, a non-primary Pod that has no replica
 connection and an empty `gtid_current_pos` is now restored by replica recovery
 straight away, and the replication path no longer configures it. Without
 either field the behaviour is unchanged.
+
+### 15 — switching S3 TLS off rolls every MariaDB Pod (commit 18)
+
+The `pki-s3` volume and `MARIADB_OPERATOR_S3_CA_PATH` used to be rendered only
+when the S3 `tls.enabled` was true. They sit in the MariaDB StatefulSet's Pod
+template whenever a PointInTimeRecovery is attached, so moving binlog archival
+from a TLS endpoint to a plain-HTTP one changed the template, rolled every Pod
+and switched the primary. Seen on gruntjes-production on 2026-12-08 when its
+backups moved from SeaweedFS to a Versity gateway.
+
+Both are now rendered whenever `tls.caSecretKeyRef` is set. Whether the client
+speaks TLS, and whether a backup Job is handed `--s3-ca-cert-path`, still
+follows `tls.enabled`; with TLS off the S3 transport ignores the CA. A spec
+with TLS on and a CA renders the same Pod template as before
+(`pkg/builder/testdata/statefulset-pod-template-pitr-s3-tls-ca.json`), and so
+does the same spec with TLS off.
+
+### 16 — a standalone MariaDB never replays binlogs (commit 19)
+
+A PITR restore (`bootstrapFrom` with `pointInTimeRecoveryRef`) took its start
+GTID from the replication agent, which only HA clusters run. On a standalone
+MariaDB every reconcile failed with `error getting agent: high availability
+must be enabled`, no binlog was replayed, and the MariaDB still reported
+`Ready=True` because the failure came before any condition was set. Seen on
+2026-12-08 restoring gruntjes-production backups into a single instance.
+
+A standalone restore now reads `mariadb-operator.info`, which the physical
+restore copies into the data directory, through SQL
+(`LOAD_FILE(CONCAT(@@global.datadir, …))`). HA clusters still ask the agent.
+Any error while replaying is recorded as `BinlogsReplayed=False` with reason
+`ReplayBinlogsError`, which turns `Ready` false.
+
+### 17 — a replay with nothing to apply fails (commit 20)
+
+When the restored backup's GTID was the last archived GTID, the timeline held
+one binary log ending at that GTID, and `mariadb-binlog --start-position`
+failed with `Binary logs never reached expected GTID state`. The replay Job
+restarted until its backoff ran out and the MariaDB stayed `Ready=False`
+(restore test, 2026-12-08, `0-11-1779`). `BuildTimeline` now returns
+`ErrNothingToReplay` for that shape. The controller marks the binlogs
+replayed without a Job, the `pitr` command writes an empty target file, and
+the replay script exits 0 on an empty target file.
+
+### 18 — a non-strict restore that skips the replay looks healthy (commit 21)
+
+With `strictMode: false` and no archived binary logs for the backup's server
+(`binlogs for server server-10 not found`), the replay is skipped and
+`BinlogsReplayed=True` with reason `ReplayBinlogsSkipped`: the MariaDB is
+`Ready` with no sign that transactions after the backup may be missing. The
+skip stays, but it now emits a `BinlogReplaySkipped` Warning event and sets
+`BinlogReplayIncomplete=True` with the cause.
 
 ## Evidence
 

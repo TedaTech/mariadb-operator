@@ -705,8 +705,7 @@ func s3Env(s3 *mariadbv1alpha1.S3) []corev1.EnvVar {
 		})
 	}
 
-	tls := ptr.Deref(s3.TLS, mariadbv1alpha1.TLSConfig{})
-	if tls.Enabled && tls.CASecretKeyRef != nil {
+	if s3.TLS != nil && s3.TLS.CASecretKeyRef != nil {
 		env = append(env, corev1.EnvVar{
 			Name:  S3CAPath,
 			Value: filepath.Join(S3PKIMountPath, s3.TLS.CASecretKeyRef.Key),
