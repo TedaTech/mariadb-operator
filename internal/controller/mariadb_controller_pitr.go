@@ -26,6 +26,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -169,12 +170,55 @@ type gtidCurrentPosReader interface {
 	GtidCurrentPos(ctx context.Context) (string, error)
 }
 
-func readRestoredServerStartGtid(ctx context.Context, server gtidCurrentPosReader) (string, error) {
+func restoredServerStartGtid(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
+	physicalBackup *mariadbv1alpha1.PhysicalBackup, server gtidCurrentPosReader) (string, error) {
+	if gtid, ok := restoredPhysicalBackupGtid(mdb, physicalBackup); ok {
+		return gtid, nil
+	}
 	gtid, err := server.GtidCurrentPos(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error getting gtid_current_pos: %v", err)
 	}
 	return gtid, nil
+}
+
+func restoredPhysicalBackupGtid(mdb *mariadbv1alpha1.MariaDB, physicalBackup *mariadbv1alpha1.PhysicalBackup) (string, bool) {
+	if physicalBackup == nil {
+		return "", false
+	}
+	gtid := physicalBackup.Annotations[metadata.LastGtidAnnotation]
+	lastSchedule := physicalBackup.Status.LastScheduleTime
+	if gtid == "" || lastSchedule == nil {
+		return "", false
+	}
+	complete := meta.FindStatusCondition(physicalBackup.Status.Conditions, mariadbv1alpha1.ConditionTypeComplete)
+	if complete == nil || complete.Status != metav1.ConditionTrue || complete.Reason != mariadbv1alpha1.ConditionReasonJobComplete {
+		return "", false
+	}
+	if lastSchedule.After(complete.LastTransitionTime.Time) || !complete.LastTransitionTime.Before(&mdb.CreationTimestamp) {
+		return "", false
+	}
+	if mdb.Spec.BootstrapFrom != nil && mdb.Spec.BootstrapFrom.TargetRecoveryTime != nil &&
+		lastSchedule.After(mdb.Spec.BootstrapFrom.TargetRecoveryTime.Time) {
+		return "", false
+	}
+	return gtid, true
+}
+
+func (r *MariaDBReconciler) restoredPhysicalBackup(ctx context.Context,
+	mdb *mariadbv1alpha1.MariaDB) (*mariadbv1alpha1.PhysicalBackup, error) {
+	pitr, err := r.RefResolver.PointInTimeRecovery(ctx, mdb.Spec.BootstrapFrom.PointInTimeRecoveryRef, mdb.Namespace)
+	if err != nil {
+		return nil, fmt.Errorf("error getting PointInTimeRecovery: %v", err)
+	}
+	physicalBackup, err := r.RefResolver.PhysicalBackup(ctx, &pitr.Spec.PhysicalBackupRef, mdb.Namespace)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("error getting PhysicalBackup: %v", err)
+	}
+	return physicalBackup, nil
 }
 
 func startGtidSourceFor(mdb *mariadbv1alpha1.MariaDB) startGtidSource {
@@ -230,11 +274,15 @@ func (r *MariaDBReconciler) getStartGtid(ctx context.Context, mdb *mariadbv1alph
 		logger.V(1).Info("Got GTID from agent", "gtid", agentGtid)
 		rawGtid = agentGtid
 	case startGtidFromRestoredServer:
-		serverGtid, err := readRestoredServerStartGtid(ctx, client)
+		physicalBackup, err := r.restoredPhysicalBackup(ctx, mdb)
 		if err != nil {
 			return nil, err
 		}
-		logger.V(1).Info("Got GTID from the restored server", "gtid", serverGtid)
+		serverGtid, err := restoredServerStartGtid(ctx, mdb, physicalBackup, client)
+		if err != nil {
+			return nil, err
+		}
+		logger.V(1).Info("Got GTID for the restored server", "gtid", serverGtid)
 		rawGtid = serverGtid
 	default:
 		return nil, fmt.Errorf("unsupported start GTID source %q", source)

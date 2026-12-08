@@ -86,7 +86,7 @@ in CI until 2026-08-21 — see its section.
 | 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
 | 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
 | 21 | `fix(pitr): warn when a non-strict restore skips the binlog replay` | not filed |
-| 22 | `fix(pitr): read a standalone restore's start GTID from gtid_current_pos` — corrects 19 | not filed |
+| 22 | `fix(pitr): read a standalone restore's start GTID from gtid_current_pos`, then `fix(pitr): prefer the restored PhysicalBackup's GTID for a standalone restore` — correct 19 | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -437,17 +437,26 @@ minutes, `BinlogsReplayed=False`, 2026-12-08) while `SELECT
 @@gtid_current_pos` on the same instance returned the right start GTID,
 `0-11-1779`.
 
-The standalone path now reads `@@gtid_current_pos`. That is the variable
-`mariadb-backup` itself writes into `mariadb_backup_binlog_info`, which the
-backup copies to `mariadb-operator.info` and the agent serves to HA clusters.
-After the restore the server has no binary logs, so `gtid_binlog_pos` is
-empty and `gtid_current_pos` is the restored `mysql.gtid_slave_pos`. That
-equals the file whenever the backup came from a replica, which is what
-`target: PreferReplica` picks on every PITR cluster we run. A backup taken on
-a primary carries the `gtid_slave_pos` that promotion reset to empty, and the
-replay fails with `GTID not found` instead of starting from a wrong position;
-if that reset failed, the position is stale and the replay starts too early. Only
-the controller changed; Pod templates and data-plane images did not.
+The physical restore copies `mariadb_backup_binlog_info` to
+`mariadb-operator.info` and sets no GTID variable, so the restored server has
+no binary logs, an empty `gtid_binlog_pos`, and `gtid_current_pos` equal to
+the restored `mysql.gtid_slave_pos`. That matches the backup only when it was
+taken on a replica; a standalone source backs up its primary, whose
+`gtid_slave_pos` is empty or stale. The standalone path therefore takes, in
+order:
+
+1. the PhysicalBackup's `k8s.mariadb.com/last-gtid` annotation, which the
+   backup Job writes from that same file, when it provably belongs to the
+   restored backup: the last scheduled backup completed (`Complete=True`,
+   reason `JobComplete`, transition not before `lastScheduleTime`) before the
+   MariaDB was created, and no earlier `targetRecoveryTime` selected an older
+   backup;
+2. otherwise `@@gtid_current_pos`, which is right for a replica-taken backup
+   (`0-11-1779` on 2026-12-08).
+
+A primary-taken backup that fails the check fails with `GTID not found`, or
+starts from a stale `gtid_slave_pos` if one survives. Only the controller
+changed; Pod templates and data-plane images did not.
 
 ## Evidence
 
