@@ -83,6 +83,7 @@ in CI until 2026-08-21 — see its section.
 | 16 | ~~`fix(replication): set MASTER_USE_GTID=slave_pos when demoting`~~ | **dropped in 26.10.2**: upstream [PR #1941](https://github.com/mariadb-operator/mariadb-operator/pull/1941) merged as `e071201b` |
 | 17 | `fix(replication): restore an empty replica from a PhysicalBackup instead of replicating from GTID ''` | not filed |
 | 18 | `fix(builder): mount the S3 CA whenever one is referenced, not only with TLS` | not filed |
+| 19 | `fix(pitr): read the start GTID of a standalone restore from its data directory` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -388,6 +389,21 @@ follows `tls.enabled`; with TLS off the S3 transport ignores the CA. A spec
 with TLS on and a CA renders the same Pod template as before
 (`pkg/builder/testdata/statefulset-pod-template-pitr-s3-tls-ca.json`), and so
 does the same spec with TLS off.
+
+### 16 — a standalone MariaDB never replays binlogs (commit 19)
+
+A PITR restore (`bootstrapFrom` with `pointInTimeRecoveryRef`) took its start
+GTID from the replication agent, which only HA clusters run. On a standalone
+MariaDB every reconcile failed with `error getting agent: high availability
+must be enabled`, no binlog was replayed, and the MariaDB still reported
+`Ready=True` because the failure came before any condition was set. Seen on
+2026-12-08 restoring gruntjes-production backups into a single instance.
+
+A standalone restore now reads `mariadb-operator.info`, which the physical
+restore copies into the data directory, through SQL
+(`LOAD_FILE(CONCAT(@@global.datadir, …))`). HA clusters still ask the agent.
+Any error while replaying is recorded as `BinlogsReplayed=False` with reason
+`ReplayBinlogsError`, which turns `Ready` false.
 
 ## Evidence
 
