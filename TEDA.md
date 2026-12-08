@@ -82,6 +82,7 @@ in CI until 2026-08-21 — see its section.
 | 15 | `fix(binlog): archive binary logs whose numbering restarted` | [#1815](https://github.com/mariadb-operator/mariadb-operator/issues/1815) (open, no fix); upstream [PR #1883](https://github.com/mariadb-operator/mariadb-operator/pull/1883), in 26.10.1, removes the `RESET MASTER` that triggered it on replica configuration, not every restart |
 | 16 | ~~`fix(replication): set MASTER_USE_GTID=slave_pos when demoting`~~ | **dropped in 26.10.2**: upstream [PR #1941](https://github.com/mariadb-operator/mariadb-operator/pull/1941) merged as `e071201b` |
 | 17 | `fix(replication): restore an empty replica from a PhysicalBackup instead of replicating from GTID ''` | not filed |
+| 18 | `fix(builder): mount the S3 CA whenever one is referenced, not only with TLS` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -371,6 +372,22 @@ whose replication is already configured, a non-primary Pod that has no replica
 connection and an empty `gtid_current_pos` is now restored by replica recovery
 straight away, and the replication path no longer configures it. Without
 either field the behaviour is unchanged.
+
+### 15 — switching S3 TLS off rolls every MariaDB Pod (commit 18)
+
+The `pki-s3` volume and `MARIADB_OPERATOR_S3_CA_PATH` used to be rendered only
+when the S3 `tls.enabled` was true. They sit in the MariaDB StatefulSet's Pod
+template whenever a PointInTimeRecovery is attached, so moving binlog archival
+from a TLS endpoint to a plain-HTTP one changed the template, rolled every Pod
+and switched the primary. Seen on gruntjes-production on 2026-12-08 when its
+backups moved from SeaweedFS to a Versity gateway.
+
+Both are now rendered whenever `tls.caSecretKeyRef` is set. Whether the client
+speaks TLS, and whether a backup Job is handed `--s3-ca-cert-path`, still
+follows `tls.enabled`; with TLS off the S3 transport ignores the CA. A spec
+with TLS on and a CA renders the same Pod template as before
+(`pkg/builder/testdata/statefulset-pod-template-pitr-s3-tls-ca.json`), and so
+does the same spec with TLS off.
 
 ## Evidence
 

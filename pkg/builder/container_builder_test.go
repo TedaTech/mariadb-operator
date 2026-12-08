@@ -1841,6 +1841,23 @@ func TestS3Env(t *testing.T) {
 			},
 			expectedEnv: []string{S3AccessKeyId, S3SecretAccessKey, S3SessionTokenKey, S3SSECCustomerKey},
 		},
+		{
+			name: "S3 with a CA and TLS disabled",
+			s3: &mariadbv1alpha1.S3{
+				Bucket:   "test-bucket",
+				Endpoint: "versitygw.test.svc:7070",
+				TLS: &mariadbv1alpha1.TLSConfig{
+					Enabled: false,
+					CASecretKeyRef: &mariadbv1alpha1.SecretKeySelector{
+						LocalObjectReference: mariadbv1alpha1.LocalObjectReference{
+							Name: "platform-root-ca",
+						},
+						Key: "ca.crt",
+					},
+				},
+			},
+			expectedEnv: []string{S3CAPath},
+		},
 	}
 
 	for _, tt := range tests {
