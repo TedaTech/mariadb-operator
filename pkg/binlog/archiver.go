@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -37,6 +38,7 @@ import (
 
 var (
 	BinlogIndexName        = "index.yaml"
+	ErrArchivalNotAllowed  = errors.New("binary log archival not allowed in this Pod")
 	archiveInterval        = 10 * time.Minute
 	defaultArchivalTimeout = metav1.Duration{Duration: time.Hour}
 )
@@ -48,6 +50,7 @@ type Archiver struct {
 	refResolver *refresolver.RefResolver
 	recorder    events.EventRecorder
 	logger      logr.Logger
+	archivalMux sync.Mutex
 
 	// lastRotatedBinlogPos is @@gtid_binlog_pos as observed the last time this
 	// archiver rotated the binary log. It exists to keep rotateStaleBinlog from
@@ -82,34 +85,54 @@ func (a *Archiver) Start(ctx context.Context) error {
 			a.logger.Info("Stopping binary log archiver")
 			return nil
 		case <-ticker.C:
-			mdb, err := a.getMariaDB(ctx)
-			if err != nil {
-				return fmt.Errorf("error getting MariaDB: %v", err)
-			}
-			if !a.shouldArchiveBinlogs(mdb) {
-				continue
-			}
-			archiveErr := a.archiveBinaryLogs(ctx, mdb)
-
-			if err := a.updateStatusWithError(ctx, mdb, archiveErr); err != nil {
-				return fmt.Errorf("error updating status with error: %v", err)
+			if err := a.archiveOnSchedule(ctx); err != nil {
+				return err
 			}
 		}
 	}
 }
 
+func (a *Archiver) archiveOnSchedule(ctx context.Context) error {
+	a.archivalMux.Lock()
+	defer a.archivalMux.Unlock()
+
+	mdb, err := a.getMariaDB(ctx)
+	if err != nil {
+		return fmt.Errorf("error getting MariaDB: %v", err)
+	}
+	if !a.shouldArchiveBinlogs(mdb) {
+		return nil
+	}
+	archiveErr := a.archiveBinaryLogs(ctx, mdb, true)
+
+	if err := a.updateStatusWithError(ctx, mdb, archiveErr); err != nil {
+		return fmt.Errorf("error updating status with error: %v", err)
+	}
+	return nil
+}
+
+func (a *Archiver) ArchiveClosedBinaryLogs(ctx context.Context) error {
+	a.archivalMux.Lock()
+	defer a.archivalMux.Unlock()
+
+	mdb, err := a.getMariaDB(ctx)
+	if err != nil {
+		return err
+	}
+	if !a.canArchiveBinlogs(mdb) {
+		return ErrArchivalNotAllowed
+	}
+	a.logger.Info("Archiving closed binary logs on request")
+	archiveErr := a.archiveBinaryLogs(ctx, mdb, false)
+
+	if err := a.updateStatusWithError(ctx, mdb, archiveErr); err != nil {
+		return fmt.Errorf("error updating status with error: %v", err)
+	}
+	return archiveErr
+}
+
 func (a *Archiver) shouldArchiveBinlogs(mdb *mariadbv1alpha1.MariaDB) bool {
-	if mdb.Status.CurrentPrimary == nil ||
-		(mdb.Status.CurrentPrimary != nil && *mdb.Status.CurrentPrimary != a.env.PodName) {
-		a.logger.V(1).Info("Current primary not set or current Pod is a replica, skipping binary log archival...")
-		return false
-	}
-	if mdb.IsRestoringBackup() {
-		a.logger.Info("Backup restoration in progress, skipping binary log archival...")
-		return false
-	}
-	if mdb.IsInitializing() {
-		a.logger.Info("Initialization in progress, skipping binary log archival...")
+	if !a.canArchiveBinlogs(mdb) {
 		return false
 	}
 	if mdb.IsSwitchingPrimary() || mdb.IsReplicationSwitchoverRequired() {
@@ -140,6 +163,23 @@ func (a *Archiver) shouldArchiveBinlogs(mdb *mariadbv1alpha1.MariaDB) bool {
 		a.logger.Info("Galera has not been configured, skipping binary log archival...")
 		return false
 	}
+	return true
+}
+
+func (a *Archiver) canArchiveBinlogs(mdb *mariadbv1alpha1.MariaDB) bool {
+	if mdb.Status.CurrentPrimary == nil ||
+		(mdb.Status.CurrentPrimary != nil && *mdb.Status.CurrentPrimary != a.env.PodName) {
+		a.logger.V(1).Info("Current primary not set or current Pod is a replica, skipping binary log archival...")
+		return false
+	}
+	if mdb.IsRestoringBackup() {
+		a.logger.Info("Backup restoration in progress, skipping binary log archival...")
+		return false
+	}
+	if mdb.IsInitializing() {
+		a.logger.Info("Initialization in progress, skipping binary log archival...")
+		return false
+	}
 	if mdb.HasPendingBinlogReplay() {
 		a.logger.Info("Binary logs replay is pending, skipping binary log archival...")
 		return false
@@ -151,7 +191,7 @@ func (a *Archiver) shouldArchiveBinlogs(mdb *mariadbv1alpha1.MariaDB) bool {
 	return true
 }
 
-func (a *Archiver) archiveBinaryLogs(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) error {
+func (a *Archiver) archiveBinaryLogs(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, rotateStale bool) error {
 	a.logger.Info("Archiving binary logs")
 	pitr, err := a.getPointInTimeRecovery(ctx, mdb)
 	if err != nil {
@@ -184,8 +224,10 @@ func (a *Archiver) archiveBinaryLogs(ctx context.Context, mdb *mariadbv1alpha1.M
 	}
 	defer sqlClient.Close()
 
-	if err := a.rotateStaleBinlog(ctx, mdb, pitr, sqlClient); err != nil {
-		return fmt.Errorf("error rotating stale binary log: %v", err)
+	if rotateStale {
+		if err := a.rotateStaleBinlog(ctx, mdb, pitr, sqlClient); err != nil {
+			return fmt.Errorf("error rotating stale binary log: %v", err)
+		}
 	}
 
 	binlogs, err := a.getBinaryLogs(ctx, sqlClient)

@@ -8,7 +8,10 @@ import (
 
 	"github.com/go-logr/logr"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	agentclient "github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/client"
+	agenterrors "github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/errors"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
+	mdbhttp "github.com/mariadb-operator/mariadb-operator/v26/pkg/http"
 	mariadbpod "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
@@ -19,6 +22,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+)
+
+var (
+	outgoingPrimaryBinlogRotateTimeout  = 10 * time.Second
+	outgoingPrimaryBinlogArchiveTimeout = 30 * time.Second
 )
 
 type switchoverPhase struct {
@@ -104,6 +112,10 @@ func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *Re
 		{
 			name:      "Disable read_only in new primary",
 			reconcile: r.disableNewPrimaryReadOnly,
+		},
+		{
+			name:      "Archive binary logs in previous primary",
+			reconcile: r.archiveOutgoingPrimaryBinlogs,
 		},
 	}
 
@@ -496,6 +508,8 @@ func (r *ReplicationReconciler) changePrimaryToReplica(ctx context.Context, req 
 		return fmt.Errorf("error unlocking primary: %v", err)
 	}
 
+	r.rotateOutgoingPrimaryBinlog(ctx, req, currentPrimaryClient, logger)
+
 	topology := r.topologyManager.TopologyForMariaDB(req.mariadb, logger)
 
 	return topology.ConfigureReplica(
@@ -544,6 +558,59 @@ func (r *ReplicationReconciler) configureReplicaOpts(ctx context.Context, req *R
 		replicaOpts = append(replicaOpts, WithResetGtidSlavePos())
 	}
 	return replicaOpts, nil
+}
+
+func shouldArchiveOutgoingPrimaryBinlogs(mariadb *mariadbv1alpha1.MariaDB, currentPrimaryReady bool) bool {
+	return currentPrimaryReady && mariadb.IsPointInTimeRecoveryEnabled()
+}
+
+func (r *ReplicationReconciler) rotateOutgoingPrimaryBinlog(ctx context.Context, req *ReconcileRequest, primaryClient *sql.Client,
+	logger logr.Logger) {
+	if !shouldArchiveOutgoingPrimaryBinlogs(req.mariadb, req.currentPrimaryReady) {
+		return
+	}
+	rotateCtx, cancel := context.WithTimeout(ctx, outgoingPrimaryBinlogRotateTimeout)
+	defer cancel()
+
+	logger.Info("Closing the active binary log in primary")
+	if err := primaryClient.FlushBinaryLogs(rotateCtx); err != nil {
+		r.warnOutgoingPrimaryBinlogArchival(req.mariadb, logger, "Error closing the active binary log in primary: %v", err)
+	}
+}
+
+func (r *ReplicationReconciler) archiveOutgoingPrimaryBinlogs(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
+	if !shouldArchiveOutgoingPrimaryBinlogs(req.mariadb, req.currentPrimaryReady) {
+		return nil
+	}
+	previousPrimary, err := req.fromPrimaryPodIndex()
+	if err != nil {
+		return err
+	}
+	agentClient, err := agentclient.NewClientWithMariaDB(ctx, req.mariadb, r.env, r.refResolver, previousPrimary,
+		mdbhttp.WithTimeout(outgoingPrimaryBinlogArchiveTimeout))
+	if err != nil {
+		r.warnOutgoingPrimaryBinlogArchival(req.mariadb, logger, "Error getting agent client for previous primary: %v", err)
+		return nil
+	}
+
+	logger.Info("Archiving binary logs in previous primary", "pod-index", previousPrimary)
+	if err := agentClient.Binlog.ArchiveClosedBinaryLogs(ctx); err != nil {
+		if agenterrors.IsNotFound(err) {
+			r.warnOutgoingPrimaryBinlogArchival(req.mariadb, logger,
+				"Agent in previous primary does not support binary log archival on request, its last binary log is not archived")
+			return nil
+		}
+		r.warnOutgoingPrimaryBinlogArchival(req.mariadb, logger, "Error archiving binary logs in previous primary: %v", err)
+	}
+	return nil
+}
+
+func (r *ReplicationReconciler) warnOutgoingPrimaryBinlogArchival(mariadb *mariadbv1alpha1.MariaDB, logger logr.Logger,
+	format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	logger.Info(msg)
+	r.recorder.Eventf(mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonBinlogArchivalError,
+		mariadbv1alpha1.ReasonBinlogArchivalError, "%s", msg)
 }
 
 func (r *ReplicationReconciler) currentPrimaryReady(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,

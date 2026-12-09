@@ -98,3 +98,49 @@ func TestDefersToBinlogPosRejectsAnInvalidGtid(t *testing.T) {
 		t.Error("defersToBinlogPos() error = nil; an unresolvable GTID mode must not silently tolerate 1947")
 	}
 }
+
+func TestShouldArchiveOutgoingPrimaryBinlogs(t *testing.T) {
+	replicated := func(pitr bool) *mariadbv1alpha1.MariaDB {
+		mdb := &mariadbv1alpha1.MariaDB{
+			Spec: mariadbv1alpha1.MariaDBSpec{
+				Replication: &mariadbv1alpha1.Replication{Enabled: true},
+			},
+		}
+		if pitr {
+			mdb.Spec.PointInTimeRecoveryRef = &mariadbv1alpha1.LocalObjectReference{Name: "pitr"}
+		}
+		return mdb
+	}
+	cases := []struct {
+		name                string
+		mariadb             *mariadbv1alpha1.MariaDB
+		currentPrimaryReady bool
+		want                bool
+	}{
+		{
+			name:                "switchover with point-in-time recovery",
+			mariadb:             replicated(true),
+			currentPrimaryReady: true,
+			want:                true,
+		},
+		{
+			name:                "failover: the previous primary is gone",
+			mariadb:             replicated(true),
+			currentPrimaryReady: false,
+			want:                false,
+		},
+		{
+			name:                "switchover without point-in-time recovery",
+			mariadb:             replicated(false),
+			currentPrimaryReady: true,
+			want:                false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldArchiveOutgoingPrimaryBinlogs(tc.mariadb, tc.currentPrimaryReady); got != tc.want {
+				t.Errorf("shouldArchiveOutgoingPrimaryBinlogs() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

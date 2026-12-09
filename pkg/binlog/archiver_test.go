@@ -4,8 +4,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/environment"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 func TestShouldRotateBinlog(t *testing.T) {
@@ -148,6 +151,69 @@ func TestBinlogNumberingRestarted(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("binlogNumberingRestarted() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestArchivalAllowedDuringSwitchover(t *testing.T) {
+	condition := func(conditionType, reason string) metav1.Condition {
+		return metav1.Condition{Type: conditionType, Status: metav1.ConditionFalse, Reason: reason}
+	}
+	tests := map[string]struct {
+		currentPrimary string
+		conditions     []metav1.Condition
+		wantOnSchedule bool
+		wantOnRequest  bool
+	}{
+		"settled primary": {
+			currentPrimary: "mariadb-0",
+			wantOnSchedule: true,
+			wantOnRequest:  true,
+		},
+		"outgoing primary during a switchover": {
+			currentPrimary: "mariadb-0",
+			conditions: []metav1.Condition{
+				condition(mariadbv1alpha1.ConditionTypePrimarySwitched, mariadbv1alpha1.ConditionReasonSwitchPrimary),
+			},
+			wantOnSchedule: false,
+			wantOnRequest:  true,
+		},
+		"outgoing primary during an update switchover": {
+			currentPrimary: "mariadb-0",
+			conditions: []metav1.Condition{
+				condition(mariadbv1alpha1.ConditionTypePrimarySwitched, mariadbv1alpha1.ConditionReasonSwitchPrimary),
+				condition(mariadbv1alpha1.ConditionTypeUpdated, mariadbv1alpha1.ConditionReasonUpdating),
+			},
+			wantOnSchedule: false,
+			wantOnRequest:  true,
+		},
+		"replica": {
+			currentPrimary: "mariadb-1",
+			wantOnSchedule: false,
+			wantOnRequest:  false,
+		},
+		"initializing": {
+			currentPrimary: "mariadb-0",
+			conditions: []metav1.Condition{
+				condition(mariadbv1alpha1.ConditionTypeInitialized, mariadbv1alpha1.ConditionReasonInitializing),
+			},
+			wantOnSchedule: false,
+			wantOnRequest:  false,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			mdb := &mariadbv1alpha1.MariaDB{}
+			mdb.Status.CurrentPrimary = ptr.To(tt.currentPrimary)
+			mdb.Status.Conditions = tt.conditions
+			archiver := &Archiver{env: &environment.PodEnvironment{PodName: "mariadb-0"}, logger: logr.Discard()}
+
+			if got := archiver.shouldArchiveBinlogs(mdb); got != tt.wantOnSchedule {
+				t.Errorf("shouldArchiveBinlogs() = %v, want %v", got, tt.wantOnSchedule)
+			}
+			if got := archiver.canArchiveBinlogs(mdb); got != tt.wantOnRequest {
+				t.Errorf("canArchiveBinlogs() = %v, want %v", got, tt.wantOnRequest)
 			}
 		})
 	}
