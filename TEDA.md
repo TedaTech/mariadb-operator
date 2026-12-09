@@ -87,6 +87,8 @@ in CI until 2026-08-21 — see its section.
 | 20 | `fix(pitr): finish a replay with nothing to apply instead of failing it` | not filed |
 | 21 | `fix(pitr): warn when a non-strict restore skips the binlog replay` | not filed |
 | 22 | `fix(pitr): read a standalone restore's start GTID from gtid_current_pos`, then `fix(pitr): prefer the restored PhysicalBackup's GTID for a standalone restore` — correct 19 | not filed |
+| 23 | `fix(pitr): continue the binlog timeline across a switchover` — **needs the data-plane image** | not filed |
+| 24 | `fix(pitr): archive the outgoing primary's last binary log on switchover` — **needs the data-plane image** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -457,6 +459,51 @@ order:
 A primary-taken backup that fails the check fails with `GTID not found`, or
 starts from a stale `gtid_slave_pos` if one survives. Only the controller
 changed; Pod templates and data-plane images did not.
+
+### 20 — the restorable point freezes at a switchover (commits 23–24)
+
+Two defects, found read-only on production on 2026-12-08. Each one alone stops
+`lastRecoverableTime` at the switchover until the next daily PhysicalBackup.
+
+**The timeline walk stopped at a rotate-ended binary log** (commit 23).
+`BuildTimeline` only crossed to another server when the last binary log of
+the current one ended with a stop event, and only when that server had a later
+binary log after a GTID gap. tdconnect-production: server-11 `bin.000016` ends
+at `0-11-39266` with a rotate event, `000017` holds a stop event and no
+transactions, and the next server-11 GTID is `39280`; `39267`–`39279` sit in
+server-10 `000001`–`000003`. The walk ended at 11:58:03. A binary log closed by
+a rotate event now counts as closed; only a crash-truncated one still ends the
+walk. When a server runs out of binary logs, or its next one lies past the
+target after a GTID gap, the walk looks for a GTID-continuous binary log in
+another server. A real GTID gap still ends it.
+
+**The outgoing primary's open binary log was never archived** (commit 24).
+Only the primary archives, only closed binary logs, and never during a
+switchover. Once demoted, the old primary is a replica and never archives
+again, and with `log_slave_updates` off the new primary's binary log has none
+of those transactions. edunorm-productionv2 lost `0-11-14970599`..`14973143`
+(~2,545 GTIDs) from the archive this way, tdconnect-production
+`0-10-41253`..`41255`.
+
+The controller now closes the outgoing primary's binary log right after
+unlocking it and before pointing it at the new primary, and, as the last
+switchover phase, asks that Pod's agent (`POST /api/binlog/archive`) to archive
+its closed binary logs. Status still names the old primary at that point, so
+the agent's own primary check passes, and the new primary's archiver is still
+held off by the switchover condition, so only one writer touches `index.yaml`.
+Both steps are best effort and bounded (10 s rotate, 30 s archive), skipped in
+a failover where the old primary is gone, and logged plus a
+`BinlogArchivalError` event on failure; the switchover never waits on them
+beyond that.
+
+**Both commits need `MARIADB_OPERATOR_IMAGE` from this release, not only the
+controller image.** The timeline is built in three places: the controller's
+pre-restore validation (controller image), and the binlog replay Job and the
+agent's `lastRecoverableTime` (both `MARIADB_OPERATOR_IMAGE`). With only the
+controller bumped, validation passes but a `26.10.2-teda.2` replay Job still
+stops at the switchover and `lastRecoverableTime` stays frozen. A teda.2 agent
+answers the archive request with 404; the controller logs, raises the warning
+event and carries on, so the switchover itself is unaffected.
 
 ## Evidence
 

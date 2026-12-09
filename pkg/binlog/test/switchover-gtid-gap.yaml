@@ -1,0 +1,88 @@
+apiVersion: v1
+binlogs:
+  server-11:
+  - binlogFilename: mariadb-repl-bin.000015
+    binlogVersion: 4
+    firstGtid: 0-11-39200
+    firstTime: "2026-12-07T11:00:00Z"
+    lastGtid: 0-11-39250
+    lastTime: "2026-12-07T11:30:00Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: true
+    serverId: 11
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: false
+  - binlogFilename: mariadb-repl-bin.000016
+    binlogVersion: 4
+    firstGtid: 0-11-39251
+    firstTime: "2026-12-07T11:30:00Z"
+    lastGtid: 0-11-39266
+    lastTime: "2026-12-07T11:58:03Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: true
+    serverId: 11
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: false
+  - binlogFilename: mariadb-repl-bin.000017
+    binlogVersion: 4
+    firstGtid: null
+    firstTime: "2026-12-07T11:58:03Z"
+    lastGtid: null
+    lastTime: "2026-12-07T11:58:05Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: false
+    serverId: 11
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: true
+  - binlogFilename: mariadb-repl-bin.000018
+    binlogVersion: 4
+    firstGtid: 0-11-39280
+    firstTime: "2026-12-07T12:20:00Z"
+    lastGtid: 0-11-39300
+    lastTime: "2026-12-07T12:40:00Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: true
+    serverId: 11
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: false
+  server-10:
+  - binlogFilename: mariadb-repl-bin.000001
+    binlogVersion: 4
+    firstGtid: 0-10-39268
+    firstTime: "2026-12-07T11:58:10Z"
+    lastGtid: 0-10-39270
+    lastTime: "2026-12-07T12:05:00Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: true
+    serverId: 10
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: false
+  - binlogFilename: mariadb-repl-bin.000002
+    binlogVersion: 4
+    firstGtid: 0-10-39271
+    firstTime: "2026-12-07T12:05:00Z"
+    lastGtid: 0-10-39275
+    lastTime: "2026-12-07T12:10:00Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: true
+    serverId: 10
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: false
+  - binlogFilename: mariadb-repl-bin.000003
+    binlogVersion: 4
+    firstGtid: 0-10-39276
+    firstTime: "2026-12-07T12:10:00Z"
+    lastGtid: 0-10-39279
+    lastTime: "2026-12-07T12:19:55Z"
+    logPosition: 4278
+    previousGtids: []
+    rotateEvent: false
+    serverId: 10
+    serverVersion: 11.8.5-MariaDB-ubu2404-log
+    stopEvent: true

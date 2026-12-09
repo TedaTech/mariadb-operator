@@ -73,17 +73,23 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 		return nil, fmt.Errorf("binlogs for server %s not found: %w", currentServerKey, ErrNoBinlogs)
 	}
 	hasReachedTargetTime := false
+	hasStoppedAtGtidGap := false
 	var currentTime metav1.Time
 
 	for _, binlog := range binlogsToProcess {
 		// next binlog is out of time range, done!
 		if binlog.FirstTime.After(targetTime) {
+			isContinuation, err := continuesTimeline(binlogs, &binlog)
+			if err != nil {
+				return nil, fmt.Errorf("error determining GTID gap: %v", err)
+			}
 			logger.V(1).Info(
 				"Next binlog is out of time range. Done.",
 				"binlog", binlog.BinlogFilename,
 				"time", binlog.FirstTime.Format(time.RFC3339),
+				"continuation", isContinuation,
 			)
-			hasReachedTargetTime = true
+			hasReachedTargetTime = isContinuation
 			break
 		}
 
@@ -116,7 +122,8 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 					return nil, fmt.Errorf("unable to find next GTID: %v", err)
 				}
 				if nextGtid == nil {
-					break // stop processing binlogs when a gap is detected
+					hasStoppedAtGtidGap = true
+					break
 				}
 				return b.buildTimelineWithBinlogs(binlogs, nextGtid, targetTime, strictMode, logger)
 			}
@@ -134,6 +141,15 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 			)
 			hasReachedTargetTime = true
 			break
+		}
+	}
+	if !hasReachedTargetTime && !hasStoppedAtGtidGap {
+		nextGtid, err := b.findGtidAfterExhaustedServer(binlogs, currentServerKey, targetTime, logger)
+		if err != nil {
+			return nil, err
+		}
+		if nextGtid != nil {
+			return b.buildTimelineWithBinlogs(binlogs, nextGtid, targetTime, strictMode, logger)
 		}
 	}
 	if len(binlogs) == 0 {
@@ -159,6 +175,27 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 	return binlogs, nil
 }
 
+func (b *BinlogIndex) findGtidAfterExhaustedServer(binlogs []BinlogMetadata, currentServer string, targetTime time.Time,
+	logger logr.Logger) (*mariadbrepl.Gtid, error) {
+	if len(binlogs) == 0 {
+		return nil, nil
+	}
+	lastBinlog := binlogs[len(binlogs)-1]
+	nextGtid, err := b.findNextGtidInOtherServer(&lastBinlog, currentServer, targetTime, logger.WithName("server-exhausted"))
+	if err != nil {
+		return nil, fmt.Errorf("unable to find next GTID: %v", err)
+	}
+	if nextGtid != nil {
+		logger.Info(
+			"No further binlogs in server. Continuing timeline in another server...",
+			"processed-binlog", lastBinlog.BinlogFilename,
+			"processed-gtid", lastBinlog.LastGtid.String(),
+			"next-gtid", nextGtid.String(),
+		)
+	}
+	return nextGtid, nil
+}
+
 func (b *BinlogIndex) findNextGtidInOtherServer(lastBinlog *BinlogMetadata, currentServer string, untilTime time.Time,
 	logger logr.Logger) (*mariadbrepl.Gtid, error) {
 	if lastBinlog == nil {
@@ -168,8 +205,8 @@ func (b *BinlogIndex) findNextGtidInOtherServer(lastBinlog *BinlogMetadata, curr
 		logger.Info("Last processed binlog must have last GTID set. Skipping...", "binlog", lastBinlog.BinlogFilename)
 		return nil, nil
 	}
-	if !lastBinlog.StopEvent {
-		logger.Info("Last processed binlog must have a stop event. Skipping...", "binlog", lastBinlog.BinlogFilename)
+	if !lastBinlog.StopEvent && !lastBinlog.RotateEvent {
+		logger.Info("Last processed binlog was not closed by a stop or rotate event. Skipping...", "binlog", lastBinlog.BinlogFilename)
 		return nil, nil
 	}
 	for serverKey, binlogs := range b.Binlogs {
@@ -182,6 +219,13 @@ func (b *BinlogIndex) findNextGtidInOtherServer(lastBinlog *BinlogMetadata, curr
 				return nil, fmt.Errorf("error determining whether binlog %s should be filtered: %v", binlog.BinlogFilename, err)
 			}
 			if shouldFilter {
+				continue
+			}
+			isAhead, err := binlog.LastGtid.GreaterThan(lastBinlog.LastGtid)
+			if err != nil {
+				return nil, fmt.Errorf("error comparing GTIDs %s and %s: %v", binlog.LastGtid, lastBinlog.LastGtid, err)
+			}
+			if !isAhead {
 				continue
 			}
 
@@ -233,6 +277,17 @@ func shouldFilterBinlog(binlog *BinlogMetadata, fromGtid *mariadbrepl.Gtid, unti
 		return true, nil
 	}
 	return false, nil
+}
+
+func continuesTimeline(binlogs []BinlogMetadata, nextBinlog *BinlogMetadata) (bool, error) {
+	if len(binlogs) == 0 || nextBinlog.FirstGtid == nil {
+		return true, nil
+	}
+	gtidGap, err := hasGtidGap(&binlogs[len(binlogs)-1], nextBinlog)
+	if err != nil {
+		return false, err
+	}
+	return !gtidGap, nil
 }
 
 func hasGtidGap(lastBinlog, nextBinlog *BinlogMetadata) (bool, error) {

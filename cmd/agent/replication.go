@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/handler"
+	binloghandler "github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/handler/binlog"
 	replicationhandler "github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/handler/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/router"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/agent/server"
@@ -59,6 +60,17 @@ var replicationCommand = &cobra.Command{
 			os.Exit(1)
 		}
 
+		var archiver *binlog.Archiver
+		if binaryLogArchival {
+			archiver = binlog.NewArchiver(
+				stateDir,
+				env,
+				k8sClient,
+				mgr.GetEventRecorder("binlog-archival"),
+				logger.WithName("binlog-archival"),
+			)
+		}
+
 		apiLogger := logger.WithName("api")
 		responseWriter := mdbhttp.NewResponseWriter(&apiLogger)
 		apiHandlers := []router.RouteHandler{
@@ -72,6 +84,9 @@ var replicationCommand = &cobra.Command{
 				responseWriter,
 				&apiLogger,
 			),
+		}
+		if archiver != nil {
+			apiHandlers = append(apiHandlers, binloghandler.NewBinlogHandler(archiver, responseWriter, &apiLogger))
 		}
 		apiServer, err := getAPIServer(
 			apiHandlers,
@@ -94,7 +109,7 @@ var replicationCommand = &cobra.Command{
 		defer cancel()
 
 		numGoroutines := 2
-		if binaryLogArchival {
+		if archiver != nil {
 			numGoroutines++
 		}
 		errChan := make(chan error, numGoroutines)
@@ -115,14 +130,7 @@ var replicationCommand = &cobra.Command{
 				errChan <- fmt.Errorf("error starting probe server: %v", err)
 			}
 		}()
-		if binaryLogArchival {
-			archiver := binlog.NewArchiver(
-				stateDir,
-				env,
-				k8sClient,
-				mgr.GetEventRecorder("binlog-archival"),
-				logger.WithName("binlog-archival"),
-			)
+		if archiver != nil {
 			go func() {
 				defer wg.Done()
 

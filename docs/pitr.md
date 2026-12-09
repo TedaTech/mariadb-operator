@@ -215,6 +215,8 @@ kubectl get mariadb mariadb-repl -o jsonpath='{.status.pointInTimeRecovery}' | j
 }
 ```
 
+During a primary switchover, the operator closes the active binary log of the outgoing primary and asks its agent to archive it before the switchover completes, so the binlog timeline continues on the new primary. This is best effort and bounded in time: if it fails, a `BinlogArchivalError` event is recorded and the switchover carries on. On a failover the outgoing primary is unreachable, and transactions only present in its unarchived binary log are not recoverable.
+
 There are a couple of important considerations regarding binary log archival:
 - The archival process should start from a clean state, which means that the object storage should be empty at the time of the first archival.
 - If the archival process fails (e.g., due to network issues or storage unavailability), it will be retried in the next archive cycle.

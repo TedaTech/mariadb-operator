@@ -21,6 +21,7 @@ type Client struct {
 	Galera      *Galera
 	Replication *Replication
 	Environment *Environment
+	Binlog      *Binlog
 }
 
 func NewClient(baseUrl string, opts ...mdbhttp.Option) (*Client, error) {
@@ -33,6 +34,7 @@ func NewClient(baseUrl string, opts ...mdbhttp.Option) (*Client, error) {
 		Galera:      NewGalera(httpClient),
 		Replication: NewReplication(httpClient),
 		Environment: NewEnvironment(httpClient),
+		Binlog:      NewBinlog(httpClient),
 	}, nil
 }
 

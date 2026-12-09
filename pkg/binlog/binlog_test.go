@@ -281,7 +281,72 @@ func TestBuildTimeline(t *testing.T) {
 			wantPath:   nil,
 			wantErr:    true,
 		},
-	}
+
+		{
+			name:       "switchover after a rotate-ended binlog and a transaction-less stop binlog",
+			indexFile:  mustParseTestFile(t, "switchover-rotate-ended.yaml"),
+			startGtid:  mustParseGtid(t, "0-11-39200"),
+			targetTime: mustParseDate(t, "2026-12-07T12:40:00Z"),
+			strictMode: true,
+			wantPath: []string{
+				"server-11/mariadb-repl-bin.000015",
+				"server-11/mariadb-repl-bin.000016",
+				"server-10/mariadb-repl-bin.000001",
+				"server-10/mariadb-repl-bin.000002",
+				"server-10/mariadb-repl-bin.000003",
+				"server-11/mariadb-repl-bin.000018",
+			},
+			wantErr: false,
+		},
+		{
+			name:       "switchover after a rotate-ended binlog - target in the other server",
+			indexFile:  mustParseTestFile(t, "switchover-rotate-ended.yaml"),
+			startGtid:  mustParseGtid(t, "0-11-39200"),
+			targetTime: mustParseDate(t, "2026-12-07T12:07:00Z"),
+			strictMode: true,
+			wantPath: []string{
+				"server-11/mariadb-repl-bin.000015",
+				"server-11/mariadb-repl-bin.000016",
+				"server-10/mariadb-repl-bin.000001",
+				"server-10/mariadb-repl-bin.000002",
+			},
+			wantErr: false,
+		},
+		{
+			name:       "switchover with a GTID gap stops the timeline",
+			indexFile:  mustParseTestFile(t, "switchover-gtid-gap.yaml"),
+			startGtid:  mustParseGtid(t, "0-11-39200"),
+			targetTime: mustParseDate(t, "2026-12-07T12:40:00Z"),
+			strictMode: false,
+			wantPath: []string{
+				"server-11/mariadb-repl-bin.000015",
+				"server-11/mariadb-repl-bin.000016",
+			},
+			wantErr: false,
+		},
+		{
+			name:       "switchover with a GTID gap stops the timeline - strict",
+			indexFile:  mustParseTestFile(t, "switchover-gtid-gap.yaml"),
+			startGtid:  mustParseGtid(t, "0-11-39200"),
+			targetTime: mustParseDate(t, "2026-12-07T12:40:00Z"),
+			strictMode: true,
+			wantPath:   nil,
+			wantErr:    true,
+		},
+		{
+			name:       "switchover continues in another server once the demoted server has no further binlogs",
+			indexFile:  mustParseTestFile(t, "switchover-closed-on-demotion.yaml"),
+			startGtid:  mustParseGtid(t, "0-11-14960000"),
+			targetTime: mustParseDate(t, "2026-12-07T10:45:00Z"),
+			strictMode: true,
+			wantPath: []string{
+				"server-11/mariadb-repl-bin.000040",
+				"server-11/mariadb-repl-bin.000041",
+				"server-12/mariadb-repl-bin.000001",
+				"server-12/mariadb-repl-bin.000002",
+			},
+			wantErr: false,
+		}}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
