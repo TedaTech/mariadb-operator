@@ -550,6 +550,19 @@ mariadb-repl   True    Running   mariadb-repl-1   ReplicasFirstPrimaryLast   3d6
 > [!TIP]
 > You have the ability to cancel the recovery operation by setting `spec.replication.replica.recovery.enabled=false`.
 
+A replica is only rebuilt from the primary when that cannot discard data the primary does not have. Before recovering a replica that reported an error, the operator compares the replica's `gtid_current_pos` and `gtid_io_pos` with the primary's `gtid_binlog_pos`, and refuses the recovery when:
+
+- the replica holds a transaction, in any replication domain, with a sequence number higher than the primary's. This happens when a primary loses its last commits in a crash recovery, while its replicas had already received them.
+- the replica SQL thread stopped on error `1062` (duplicate entry) or `1032` (record not found), which means the data of the replica and the primary diverged.
+
+A replica that cannot stream from the primary, for instance error `1236` after a torn binary log on the primary, is still recovered when it is not ahead of it.
+
+A refused recovery sets the `ReplicaRecovered` condition to `False` with the `ReplicaRecoveryBlocked` reason and both GTID positions in its message, and emits a warning event. Once the data has been reconciled by hand, or to rebuild the replicas anyway and discard the transactions only they hold, list the replica Pods in the `k8s.mariadb.com/replica-recovery-force` annotation. The operator removes the annotation once the replicas are recovered:
+
+```bash
+kubectl annotate mariadb mariadb-repl k8s.mariadb.com/replica-recovery-force=mariadb-repl-1,mariadb-repl-2
+```
+
 ## Troubleshooting
 
 The operator tracks the current replication status under the `MariaDB` status subresource. This status is updated every time the operator reconciles the `MariaDB` resource, and it is the first place to look for when troubleshooting replication issues:

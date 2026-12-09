@@ -34,7 +34,8 @@ Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
 Everything here is a bug fix against upstream behaviour, except commit 25.
-There is no new configuration. The one CRD change is commit 25's
+There is no new configuration, except commit 27's
+`k8s.mariadb.com/replica-recovery-force` annotation. The one CRD change is commit 25's
 `status.selector` on MariaDB and MaxScale, which the scale subresource reads as
 its `labelSelectorPath`; apply the CRDs from this release's
 `deploy/crds/crds.yaml`, or the API server prunes the field and VPA keeps
@@ -94,6 +95,7 @@ in CI until 2026-08-21 — see its section.
 | 24 | `fix(pitr): archive the outgoing primary's last binary log on switchover` — **needs the data-plane image** | not filed |
 | 25 | `feat(api): expose the Pod selector on the MariaDB and MaxScale scale subresource` — **a CRD change** | not filed |
 | 26 | `fix(mariadb): stop the reconcile storm while a cluster is not ready` | not filed |
+| 27 | `fix(replication): refuse to rebuild a replica that is ahead of the primary` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -536,6 +538,21 @@ updates whose only change is replica positions or lag, the not-ready requeue is
 to cover. An automatic failover with no promotion candidate retries after half
 the time the primary has been failing, between 5s and 1m, and a delayed
 failover requeues when the delay ends instead of every second.
+
+### 23 — replica recovery wipes the only copy of lost commits (commit 27)
+
+Same incident: crash recovery on the primary lost its last commits, which the
+replicas already held, and both replicas stopped on 1236 "bogus data in log
+event" reading the primary's torn binary log. Replica recovery rebuilds a replica
+from the primary once that error outlasts `errorDurationThreshold`, which would
+have destroyed the only copy of those commits. Before rebuilding a replica that
+reported an error, the operator now compares its `gtid_current_pos` and
+`gtid_io_pos` with the primary's `gtid_binlog_pos`, and refuses when the
+replica is ahead in any domain, or stopped on 1062/1032. A replica that only
+cannot stream from the primary (1236 on a torn binary log tail) is still
+rebuilt when it is not ahead. A refusal sets `ReplicaRecovered=False` with
+reason `ReplicaRecoveryBlocked`; `k8s.mariadb.com/replica-recovery-force`,
+listing the replica Pods, overrides it and is removed once they recover.
 
 ## Evidence
 

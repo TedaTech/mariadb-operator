@@ -33,3 +33,12 @@ func SetReplicaRecoveryError(c Conditioner, msg string) {
 		Message: fmt.Sprintf("Replica recovery error: %s", msg),
 	})
 }
+
+func SetReplicaRecoveryBlocked(c Conditioner, msg string) {
+	c.SetCondition(metav1.Condition{
+		Type:    mariadbv1alpha1.ConditionTypeReplicaRecovered,
+		Status:  metav1.ConditionFalse,
+		Reason:  mariadbv1alpha1.ConditionReasonReplicaRecoveryBlocked,
+		Message: fmt.Sprintf("Replica recovery blocked: %s", msg),
+	})
+}

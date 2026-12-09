@@ -448,7 +448,8 @@ func (m *MariaDB) ReplicaRecoveryError() error {
 	if c == nil {
 		return nil
 	}
-	if c.Status == metav1.ConditionFalse && c.Reason == ConditionReasonReplicaRecoverError {
+	if c.Status == metav1.ConditionFalse &&
+		(c.Reason == ConditionReasonReplicaRecoverError || c.Reason == ConditionReasonReplicaRecoveryBlocked) {
 		return errors.New(c.Message)
 	}
 	return nil

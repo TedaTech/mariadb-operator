@@ -267,3 +267,18 @@ func MergeByDomain(gtids ...[]Gtid) []Gtid {
 	})
 	return union
 }
+
+func GtidsAhead(gtids, reference []Gtid) []Gtid {
+	referenceByDomain := make(map[uint32]Gtid, len(reference))
+	for _, gtid := range reference {
+		referenceByDomain[gtid.DomainID] = gtid
+	}
+	var ahead []Gtid
+	for _, gtid := range gtids {
+		ref, ok := referenceByDomain[gtid.DomainID]
+		if !ok || gtid.SequenceID > ref.SequenceID {
+			ahead = append(ahead, gtid)
+		}
+	}
+	return ahead
+}
