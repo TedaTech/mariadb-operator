@@ -102,6 +102,8 @@ Primary-side semi-synchronous replication (`rpl_semi_sync_master_enabled`) is on
 
 `rpl_semi_sync_master_enabled` is a dynamic global variable that does not survive a restart, and by default the configuration file renders it as `ON`. A node therefore boots as a writable semi-synchronous primary, and the operator disables it in the replicas once it reconciles them. Until then, a node with no replicas connected to it waits for an acknowledgement that cannot arrive on every statement it writes to its own binary log.
 
+Every node that is not the current primary boots with `read_only=ON`, regardless of `semiSyncBootAsReplica`, so a replica that restarts while the operator is unavailable does not accept writes. The operator disables `read_only` only in the primary. MariaDB has no `super_read_only`: since MariaDB 10.11, `read_only` also applies to users with `SUPER` and only `READ ONLY ADMIN` bypasses it.
+
 Setting [`semiSyncBootAsReplica`](#configuration) to `true` closes that window: `rpl_semi_sync_master_enabled` is rendered as `OFF` and `read_only` as `ON`, so a node boots read-only and unarmed, and it is made writable only once the operator has enabled semi-synchronous replication on it. The operator connects as root, which holds `READ ONLY ADMIN`, so it can still configure a read-only node.
 
 A consequence of `semiSyncBootAsReplica` worth planning for: if the operator is unable to reconcile a cluster, a restarted primary stays read-only instead of coming back writable. This is deliberate, since the alternative is a primary accepting writes it cannot guarantee, but it does mean the operator has to be healthy for a primary to recover from a restart. This is why the option is disabled by default.
@@ -549,6 +551,19 @@ mariadb-repl   True    Running   mariadb-repl-1   ReplicasFirstPrimaryLast   3d6
 
 > [!TIP]
 > You have the ability to cancel the recovery operation by setting `spec.replication.replica.recovery.enabled=false`.
+
+A replica is only rebuilt from the primary when that cannot discard data the primary does not have. Before recovering a replica that reported an error, the operator compares the replica's `gtid_current_pos` and `gtid_io_pos` with the primary's `gtid_binlog_pos`, and refuses the recovery when:
+
+- the replica holds a transaction, in any replication domain, with a sequence number higher than the primary's. This happens when a primary loses its last commits in a crash recovery, while its replicas had already received them.
+- the replica SQL thread stopped on error `1062` (duplicate entry) or `1032` (record not found), which means the data of the replica and the primary diverged.
+
+A replica that cannot stream from the primary, for instance error `1236` after a torn binary log on the primary, is still recovered when it is not ahead of it.
+
+A refused recovery sets the `ReplicaRecovered` condition to `False` with the `ReplicaRecoveryBlocked` reason and both GTID positions in its message, and emits a warning event. Once the data has been reconciled by hand, or to rebuild the replicas anyway and discard the transactions only they hold, list the replica Pods in the `k8s.mariadb.com/replica-recovery-force` annotation. The operator removes the annotation once the replicas are recovered:
+
+```bash
+kubectl annotate mariadb mariadb-repl k8s.mariadb.com/replica-recovery-force=mariadb-repl-1,mariadb-repl-2
+```
 
 ## Troubleshooting
 

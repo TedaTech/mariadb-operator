@@ -34,7 +34,8 @@ Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
 Everything here is a bug fix against upstream behaviour, except commit 25.
-There is no new configuration. The one CRD change is commit 25's
+There is no new configuration, except commit 27's
+`k8s.mariadb.com/replica-recovery-force` annotation. The one CRD change is commit 25's
 `status.selector` on MariaDB and MaxScale, which the scale subresource reads as
 its `labelSelectorPath`; apply the CRDs from this release's
 `deploy/crds/crds.yaml`, or the API server prunes the field and VPA keeps
@@ -93,6 +94,9 @@ in CI until 2026-08-21 — see its section.
 | 23 | `fix(pitr): continue the binlog timeline across a switchover` — **needs the data-plane image** | not filed |
 | 24 | `fix(pitr): archive the outgoing primary's last binary log on switchover` — **needs the data-plane image** | not filed |
 | 25 | `feat(api): expose the Pod selector on the MariaDB and MaxScale scale subresource` — **a CRD change** | not filed |
+| 26 | `fix(mariadb): stop the reconcile storm while a cluster is not ready` | not filed |
+| 27 | `fix(replication): refuse to rebuild a replica that is ahead of the primary` | not filed |
+| 28 | `fix(replication): boot every non-primary node read-only` — **needs the init image** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -517,6 +521,48 @@ subresource, and the CRD declared no `labelSelectorPath`. The MariaDB and
 MaxScale scale subresources now read `.status.selector`, which the status phase
 fills with the StatefulSet's Pod selector (`app.kubernetes.io/name`,
 `app.kubernetes.io/instance`). The StatefulSet behind it is untouched, so
+nothing rolls.
+
+### 22 — a not-ready cluster reconciles itself every second (commit 26)
+
+Found on 2026-12-09, when the edunorm productionv2 primary crashed on ENOSPC: the
+operator wrote ~568 requests/min instead of ~45, 5,465 MariaDB writes and each
+of its three ConfigMaps patched ~1,800 times in 30 minutes, none of them
+changing anything. Three things fed it. The status phase writes every replica's
+GTID positions and lag, which change with every transaction, and the MariaDB
+watch reacted to that write, so the controller triggered itself. The SQL and
+Connection phases requeue every second while the cluster is not Ready. And every
+ConfigMap and status patch was sent even when it was empty. The watch now drops
+updates whose only change is replica positions or lag, the not-ready requeue is
+10s, no-op patches are skipped, and a replica error below
+`errorDurationThreshold` requeues at the threshold, which the self-trigger used
+to cover. An automatic failover with no promotion candidate retries after half
+the time the primary has been failing, between 5s and 1m, and a delayed
+failover requeues when the delay ends instead of every second.
+
+### 23 — replica recovery wipes the only copy of lost commits (commit 27)
+
+Same incident: crash recovery on the primary lost its last commits, which the
+replicas already held, and both replicas stopped on 1236 "bogus data in log
+event" reading the primary's torn binary log. Replica recovery rebuilds a replica
+from the primary once that error outlasts `errorDurationThreshold`, which would
+have destroyed the only copy of those commits. Before rebuilding a replica that
+reported an error, the operator now compares its `gtid_current_pos` and
+`gtid_io_pos` with the primary's `gtid_binlog_pos`, and refuses when the
+replica is ahead in any domain, or stopped on 1062/1032. A replica that only
+cannot stream from the primary (1236 on a torn binary log tail) is still
+rebuilt when it is not ahead. A refusal sets `ReplicaRecovered=False` with
+reason `ReplicaRecoveryBlocked`; `k8s.mariadb.com/replica-recovery-force`,
+listing the replica Pods, overrides it and is removed once they recover.
+
+### 24 — a restarted replica is writable without the operator (commit 28)
+
+Same incident: replicas restarted while the operator was scaled to zero ran
+`read_only=OFF`, because only the operator's maintenance phase set it. The init
+container now renders `read_only=ON` for every Pod that is not
+`status.currentPrimaryPodIndex`, and the maintenance phase disables it on the
+primary as before. MariaDB has no `super_read_only`; since 10.11 `read_only`
+binds `SUPER` too. Only the init image changes; the Pod template does not, so
 nothing rolls.
 
 ## Evidence

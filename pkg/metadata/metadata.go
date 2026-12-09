@@ -27,6 +27,8 @@ var (
 
 	WebhookConfigAnnotation = "k8s.mariadb.com/webhook"
 
+	ReplicaRecoveryForceAnnotation = "k8s.mariadb.com/replica-recovery-force"
+
 	// PbInitRetryAnnotationPrefix tracks how many times a failed PhysicalBackup init
 	// job has been re-fired, per Pod (the pod name is appended to the key).
 	PbInitRetryAnnotationPrefix = "k8s.mariadb.com/pb-init-retry-"

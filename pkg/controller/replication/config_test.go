@@ -13,6 +13,7 @@ func TestNewReplicationConfig(t *testing.T) {
 	tests := []struct {
 		name       string
 		env        *env.PodEnvironment
+		isReplica  bool
 		wantConfig string
 		wantErr    bool
 	}{
@@ -350,12 +351,66 @@ server_id=10
 `,
 			wantErr: false,
 		},
+		{
+			name: "replica boots read-only",
+			env: &env.PodEnvironment{
+				PodName:                    "mariadb-1",
+				MariadbName:                "mariadb",
+				MariaDBReplEnabled:         "true",
+				MariaDBReplGtidStrictMode:  "true",
+				MariaDBReplSemiSyncEnabled: "true",
+			},
+			isReplica: true,
+			wantConfig: `[mariadb]
+log_bin
+log_basename=mariadb
+gtid_strict_mode
+read_only=ON
+rpl_semi_sync_master_enabled=ON
+rpl_semi_sync_slave_enabled=ON
+server_id=11
+`,
+		},
+		{
+			name: "replica with semi-sync boot as replica renders read_only once",
+			env: &env.PodEnvironment{
+				PodName:                          "mariadb-1",
+				MariadbName:                      "mariadb",
+				MariaDBReplEnabled:               "true",
+				MariaDBReplSemiSyncEnabled:       "true",
+				MariaDBReplSemiSyncBootAsReplica: "true",
+			},
+			isReplica: true,
+			wantConfig: `[mariadb]
+log_bin
+log_basename=mariadb
+read_only=ON
+rpl_semi_sync_master_enabled=OFF
+rpl_semi_sync_slave_enabled=ON
+server_id=11
+`,
+		},
+		{
+			name: "asynchronous replica boots read-only",
+			env: &env.PodEnvironment{
+				PodName:            "mariadb-2",
+				MariadbName:        "mariadb",
+				MariaDBReplEnabled: "true",
+			},
+			isReplica: true,
+			wantConfig: `[mariadb]
+log_bin
+log_basename=mariadb
+read_only=ON
+server_id=12
+`,
+		},
 	}
 
 	for _, tt := range tests {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
-			config, err := NewReplicationConfig(tt.env)
+			config, err := NewReplicationConfig(tt.env, tt.isReplica)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil")

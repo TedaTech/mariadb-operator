@@ -97,7 +97,7 @@ func (r *PodReplicationController) ReconcilePodNotReady(ctx context.Context, pod
 			// To delay automatic failover we must abort and requeue later.
 			// When the 'PodController' controller receives the 'ErrDelayAutomaticFailover' error, it requeues without error.
 			// See: https://github.com/mariadb-operator/mariadb-operator/pull/1287
-			return ErrDelayAutomaticFailover
+			return &requeueAfterError{err: ErrDelayAutomaticFailover, after: failoverTime.Sub(now)}
 		}
 	}
 
@@ -119,7 +119,10 @@ func (r *PodReplicationController) ReconcilePodNotReady(ctx context.Context, pod
 		r.recorder.Eventf(mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonPrimarySwitchNoCandidates,
 			mariadbv1alpha1.ReasonPrimarySwitchNoCandidates,
 			"Automatic failover from primary index '%d' skipped: %v", *primary, err)
-		return fmt.Errorf("error getting promotion candidate: %v", err)
+		return &requeueAfterError{
+			err:   fmt.Errorf("error getting promotion candidate: %w", err),
+			after: failoverRetryInterval(now.Sub(mariadb.Status.CurrentPrimaryFailingSince.Time)),
+		}
 	}
 	newPrimary, err := statefulset.PodIndex(newPrimaryName)
 	if err != nil {
@@ -146,6 +149,10 @@ func (r *PodReplicationController) ReconcilePodNotReady(ctx context.Context, pod
 		"Switching primary from index '%d' to index '%d'", *primary, *newPrimary)
 
 	return nil
+}
+
+func failoverRetryInterval(failingFor time.Duration) time.Duration {
+	return min(max(failingFor/2, 5*time.Second), time.Minute)
 }
 
 func shouldReconcile(mdb *mariadbv1alpha1.MariaDB) bool {

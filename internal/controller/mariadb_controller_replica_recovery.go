@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -14,12 +15,14 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/command"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
 	replicationctrl "github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/replication"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
 	podobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	stsobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/wait"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -67,8 +70,12 @@ func (r *MariaDBReconciler) reconcileReplicaRecovery(ctx context.Context, mariad
 			return result, err
 		}
 	}
+	failedReplicas := getReplicasToRecover(mariadb, logger)
+	if blocked, err := r.blockUnsafeReplicaRecovery(ctx, mariadb, failedReplicas, logger); blocked || err != nil {
+		return ctrl.Result{}, err
+	}
 	replicasToRecover := mergeReplicasToRecover(
-		getReplicasToRecover(mariadb, logger),
+		failedReplicas,
 		r.getEmptyReplicasToRestore(ctx, mariadb, logger),
 	)
 	logger = logger.
@@ -103,6 +110,77 @@ func (r *MariaDBReconciler) reconcileReplicaRecovery(ctx context.Context, mariad
 	}
 
 	return r.reconcileReplicasToRecover(ctx, replicasToRecover, mariadb, physicalBackup, snapshotKey, logger)
+}
+
+func (r *MariaDBReconciler) blockUnsafeReplicaRecovery(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
+	replicas []string, logger logr.Logger) (bool, error) {
+	blockers := r.replicaRecoveryBlockers(ctx, mariadb, replicas)
+	if len(blockers) == 0 {
+		return false, nil
+	}
+	msg := strings.Join(blockers, "; ")
+	logger.Info("Refusing to rebuild replicas from the primary", "reason", msg)
+
+	previous := meta.FindStatusCondition(mariadb.Status.Conditions, mariadbv1alpha1.ConditionTypeReplicaRecovered)
+	if err := r.patchStatus(ctx, mariadb, func(status *mariadbv1alpha1.MariaDBStatus) error {
+		condition.SetReplicaRecoveryBlocked(status, msg)
+		return nil
+	}); err != nil {
+		return true, fmt.Errorf("error patching MariaDB status: %v", err)
+	}
+	current := meta.FindStatusCondition(mariadb.Status.Conditions, mariadbv1alpha1.ConditionTypeReplicaRecovered)
+	if previous == nil || previous.Message != current.Message {
+		r.Recorder.Eventf(mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonMariaDBReplicaRecoveryError,
+			mariadbv1alpha1.ReasonMariaDBReplicaRecoveryError,
+			"Replica recovery blocked: %s. Annotate the MariaDB with '%s: <replica Pod names>' to rebuild them anyway",
+			msg, metadata.ReplicaRecoveryForceAnnotation)
+	}
+	return true, nil
+}
+
+func (r *MariaDBReconciler) replicaRecoveryBlockers(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
+	replicas []string) []string {
+	forced := strings.Split(mariadb.Annotations[metadata.ReplicaRecoveryForceAnnotation], ",")
+	var unverified []string
+	for _, replica := range replicas {
+		if mariadb.IsReplicaBeingRecovered(replica) || slices.Contains(forced, replica) {
+			continue
+		}
+		unverified = append(unverified, replica)
+	}
+	if len(unverified) == 0 {
+		return nil
+	}
+
+	primaryGtidBinlogPos, err := r.primaryGtidBinlogPos(ctx, mariadb)
+	if err != nil {
+		return []string{fmt.Sprintf("unable to compare replicas %v with the primary: %v", unverified, err)}
+	}
+	replicationStatus := ptr.Deref(mariadb.Status.Replication, mariadbv1alpha1.ReplicationStatus{})
+	var blockers []string
+	for _, replica := range unverified {
+		blocker, err := replicationctrl.ReplicaRecoveryBlocker(replicationStatus.Replicas[replica], primaryGtidBinlogPos)
+		if err != nil {
+			blocker = fmt.Sprintf("unable to compare with the primary: %v", err)
+		}
+		if blocker != "" {
+			blockers = append(blockers, fmt.Sprintf("%s: %s", replica, blocker))
+		}
+	}
+	return blockers
+}
+
+func (r *MariaDBReconciler) primaryGtidBinlogPos(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (string, error) {
+	if mariadb.Status.CurrentPrimaryPodIndex == nil {
+		return "", errors.New("'status.currentPrimaryPodIndex' must be set")
+	}
+	client, err := sql.NewInternalClientWithPodIndex(ctx, mariadb, r.RefResolver, *mariadb.Status.CurrentPrimaryPodIndex,
+		sql.WithTimeout(5*time.Second))
+	if err != nil {
+		return "", fmt.Errorf("error getting primary SQL client: %v", err)
+	}
+	defer client.Close()
+	return client.GtidBinlogPos(ctx)
 }
 
 func (r *MariaDBReconciler) reconcileReplicaRecoveryError(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
@@ -426,7 +504,10 @@ func (r *MariaDBReconciler) setReplicaRecoveredAndCleanup(ctx context.Context, m
 	if err := r.cleanupInitJobs(ctx, mariadb); err != nil {
 		return err
 	}
-	return nil
+	return r.patch(ctx, mariadb, func(mdb *mariadbv1alpha1.MariaDB) error {
+		delete(mdb.Annotations, metadata.ReplicaRecoveryForceAnnotation)
+		return nil
+	})
 }
 
 func (r *MariaDBReconciler) resetReplicaRecovery(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) error {
@@ -521,9 +602,7 @@ func isRecoverableError(mdb *mariadbv1alpha1.MariaDB, status mariadbv1alpha1.Rep
 	lastSQLErrno := ptr.Deref(status.LastSQLErrno, 0)
 
 	if (lastIOErrno != 0 || lastSQLErrno != 0) && !status.LastErrorTransitionTime.IsZero() {
-		replication := ptr.Deref(mdb.Spec.Replication, mariadbv1alpha1.Replication{})
-		recovery := ptr.Deref(replication.Replica.ReplicaRecovery, mariadbv1alpha1.ReplicaRecovery{})
-		errThreshold := ptr.Deref(recovery.ErrorDurationThreshold, metav1.Duration{Duration: 5 * time.Minute})
+		errThreshold := replicaErrorDurationThreshold(mdb)
 		age := time.Since(status.LastErrorTransitionTime.Time)
 
 		logger.V(1).Info(
@@ -531,18 +610,50 @@ func isRecoverableError(mdb *mariadbv1alpha1.MariaDB, status mariadbv1alpha1.Rep
 			"io-errno", lastIOErrno,
 			"sql-errno", lastSQLErrno,
 			"age", age,
-			"threshold", errThreshold.Duration,
+			"threshold", errThreshold,
 		)
-		if age > errThreshold.Duration {
+		if age > errThreshold {
 			logger.V(1).Info(
 				"Error surpassed threshold",
 				"io-errno", lastIOErrno,
 				"sql-errno", lastSQLErrno,
 				"age", age,
-				"threshold", errThreshold.Duration,
+				"threshold", errThreshold,
 			)
 			return true
 		}
 	}
 	return false
+}
+
+func replicaErrorDurationThreshold(mdb *mariadbv1alpha1.MariaDB) time.Duration {
+	replication := ptr.Deref(mdb.Spec.Replication, mariadbv1alpha1.Replication{})
+	recovery := ptr.Deref(replication.Replica.ReplicaRecovery, mariadbv1alpha1.ReplicaRecovery{})
+	return ptr.Deref(recovery.ErrorDurationThreshold, metav1.Duration{Duration: 5 * time.Minute}).Duration
+}
+
+func untilReplicaErrorThreshold(mdb *mariadbv1alpha1.MariaDB, now time.Time) (time.Duration, bool) {
+	if !shouldReconcileReplicaRecovery(mdb) || !mdb.IsReplicaRecoveryEnabled() || mdb.Status.Replication == nil {
+		return 0, false
+	}
+	threshold := replicaErrorDurationThreshold(mdb)
+	var next time.Duration
+	found := false
+	for _, status := range mdb.Status.Replication.Replicas {
+		if ptr.Deref(status.LastIOErrno, 0) == 0 && ptr.Deref(status.LastSQLErrno, 0) == 0 {
+			continue
+		}
+		if status.LastErrorTransitionTime.IsZero() {
+			continue
+		}
+		remaining := status.LastErrorTransitionTime.Add(threshold).Sub(now)
+		if remaining <= 0 {
+			continue
+		}
+		if !found || remaining < next {
+			next = remaining
+			found = true
+		}
+	}
+	return next, found
 }

@@ -317,3 +317,51 @@ func TestMergeByDomain(t *testing.T) {
 		})
 	}
 }
+
+func TestGtidsAhead(t *testing.T) {
+	tests := []struct {
+		name      string
+		gtids     []Gtid
+		reference []Gtid
+		want      []Gtid
+	}{
+		{
+			name:      "behind",
+			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 5}},
+			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
+			want:      nil,
+		},
+		{
+			name:      "equal",
+			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
+			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
+			want:      nil,
+		},
+		{
+			name:      "ahead in the same domain",
+			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117498}},
+			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117301}},
+			want:      []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117498}},
+		},
+		{
+			name:      "domain unknown to the reference",
+			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}, {DomainID: 1, ServerID: 11, SequenceID: 2}},
+			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
+			want:      []Gtid{{DomainID: 1, ServerID: 11, SequenceID: 2}},
+		},
+		{
+			name:      "empty reference",
+			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
+			reference: nil,
+			want:      []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GtidsAhead(tt.gtids, tt.reference)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("unexpected GTIDs ahead: got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
