@@ -82,7 +82,7 @@ func TestReplicaRecoveryBlocker(t *testing.T) {
 			wantBlocker:          "0-10-15117498",
 		},
 		{
-			name:                 "unparseable primary position",
+			name:                 "unparsable primary position",
 			replica:              replicaStatus("0-10-90", "0-10-90", 0, 1236),
 			primaryGtidBinlogPos: "garbage",
 			wantErr:              true,
