@@ -132,6 +132,12 @@ var _ = Describe("MariaDB", Label("basic"), func() {
 		})
 	})
 
+	It("should expose the Pod selector through the scale subresource", func() {
+		var mdb mariadbv1alpha1.MariaDB
+		Expect(k8sClient.Get(testCtx, testMdbkey, &mdb)).To(Succeed())
+		expectScaleSelectorToMatchPods(&mdb)
+	})
+
 	It("should reconcile", func() {
 		var testMariaDb mariadbv1alpha1.MariaDB
 		By("Getting MariaDB")

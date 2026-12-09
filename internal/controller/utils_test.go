@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega/gstruct"
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -485,6 +486,28 @@ func testMariadbVolumeResize(mdb *mariadbv1alpha1.MariaDB, newVolumeSize string)
 	}
 }
 
+func expectScaleSelectorToMatchPods(obj client.Object) {
+	By("Expecting the scale subresource to select the StatefulSet Pods")
+	Eventually(func(g Gomega) {
+		var sts appsv1.StatefulSet
+		g.Expect(k8sClient.Get(testCtx, client.ObjectKeyFromObject(obj), &sts)).To(Succeed())
+
+		var scale autoscalingv1.Scale
+		g.Expect(k8sClient.SubResource("scale").Get(testCtx, obj, &scale)).To(Succeed())
+		g.Expect(scale.Status.Selector).To(Equal(metav1.FormatLabelSelector(sts.Spec.Selector)))
+
+		selector, err := klabels.Parse(scale.Status.Selector)
+		g.Expect(err).NotTo(HaveOccurred())
+		var pods corev1.PodList
+		g.Expect(k8sClient.List(testCtx, &pods, client.InNamespace(obj.GetNamespace()),
+			client.MatchingLabelsSelector{Selector: selector})).To(Succeed())
+		g.Expect(pods.Items).To(HaveLen(int(scale.Status.Replicas)))
+		for _, pod := range pods.Items {
+			g.Expect(metav1.IsControlledBy(&pod, &sts)).To(BeTrue())
+		}
+	}, testTimeout, testInterval).Should(Succeed())
+}
+
 func testMaxscale(mdb *mariadbv1alpha1.MariaDB, mxs *mariadbv1alpha1.MaxScale) {
 	mdbKey := client.ObjectKeyFromObject(mdb)
 	mxsKey := client.ObjectKeyFromObject(mxs)
@@ -542,6 +565,8 @@ func testMaxscale(mdb *mariadbv1alpha1.MariaDB, mxs *mariadbv1alpha1.MaxScale) {
 		}
 		return mxs.IsReady()
 	}, testHighTimeout, testInterval).Should(BeTrue())
+
+	expectScaleSelectorToMatchPods(mxs)
 
 	By("Expecting servers to be ready eventually")
 	Eventually(func(g Gomega) bool {

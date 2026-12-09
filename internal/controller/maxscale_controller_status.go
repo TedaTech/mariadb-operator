@@ -7,12 +7,14 @@ import (
 
 	"github.com/hashicorp/go-multierror"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	labels "github.com/mariadb-operator/mariadb-operator/v26/pkg/builder/labels"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
 	ds "github.com/mariadb-operator/mariadb-operator/v26/pkg/datastructures"
 	mxsclient "github.com/mariadb-operator/mariadb-operator/v26/pkg/maxscale/client"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -114,6 +116,9 @@ func (r *MaxScaleReconciler) reconcileStatus(ctx context.Context, req *requestMa
 		}
 
 		mss.Replicas = sts.Status.ReadyReplicas
+		mss.Selector = metav1.FormatLabelSelector(&metav1.LabelSelector{
+			MatchLabels: labels.NewLabelsBuilder().WithMaxScaleSelectorLabels(req.mxs).Build(),
+		})
 
 		condition.SetReadyWithStatefulSet(mss, &sts)
 		if r.isStatefulSetReady(&sts, req.mxs) {

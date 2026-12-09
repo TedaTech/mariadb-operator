@@ -33,11 +33,14 @@ restarted are never archived**, while the archiver reports success. See commit
 Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
-Everything here is a bug fix against upstream behaviour. There are no new API
-fields, no CRD changes, and no new configuration — the CRDs from upstream
-`26.10.2` are used unmodified. The only new persisted field is `objectName` in
-the PITR archive's own `index.yaml` (commit 15), which makes that release
-forward-only: an older build cannot find archives written by it.
+Everything here is a bug fix against upstream behaviour, except commit 25.
+There is no new configuration. The one CRD change is commit 25's
+`status.selector` on MariaDB and MaxScale, which the scale subresource reads as
+its `labelSelectorPath`; apply the CRDs from this release's
+`deploy/crds/crds.yaml`, or the API server prunes the field and VPA keeps
+reporting `ConfigUnsupported`. The only other new persisted field is
+`objectName` in the PITR archive's own `index.yaml` (commit 15), which makes
+that release forward-only: an older build cannot find archives written by it.
 
 ## The one cause
 
@@ -89,6 +92,7 @@ in CI until 2026-08-21 — see its section.
 | 22 | `fix(pitr): read a standalone restore's start GTID from gtid_current_pos`, then `fix(pitr): prefer the restored PhysicalBackup's GTID for a standalone restore` — correct 19 | not filed |
 | 23 | `fix(pitr): continue the binlog timeline across a switchover` — **needs the data-plane image** | not filed |
 | 24 | `fix(pitr): archive the outgoing primary's last binary log on switchover` — **needs the data-plane image** | not filed |
+| 25 | `feat(api): expose the Pod selector on the MariaDB and MaxScale scale subresource` — **a CRD change** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -504,6 +508,16 @@ controller bumped, validation passes but a `26.10.2-teda.2` replay Job still
 stops at the switchover and `lastRecoverableTime` stays frozen. A teda.2 agent
 answers the archive request with 404; the controller logs, raises the warning
 event and carries on, so the switchover itself is unaffected.
+
+### 21 — VPA cannot target a MariaDB (commit 25)
+
+A VerticalPodAutoscaler whose `targetRef` is a MariaDB reports
+`ConfigUnsupported`: VPA resolves a custom resource's Pods through its scale
+subresource, and the CRD declared no `labelSelectorPath`. The MariaDB and
+MaxScale scale subresources now read `.status.selector`, which the status phase
+fills with the StatefulSet's Pod selector (`app.kubernetes.io/name`,
+`app.kubernetes.io/instance`). The StatefulSet behind it is untouched, so
+nothing rolls.
 
 ## Evidence
 
