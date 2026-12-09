@@ -106,6 +106,8 @@ Every node that is not the current primary boots with `read_only=ON`, regardless
 
 Setting [`semiSyncBootAsReplica`](#configuration) to `true` closes that window: `rpl_semi_sync_master_enabled` is rendered as `OFF` and `read_only` as `ON`, so a node boots read-only and unarmed, and it is made writable only once the operator has enabled semi-synchronous replication on it. The operator connects as root, which holds `READ ONLY ADMIN`, so it can still configure a read-only node.
 
+Because root bypasses `read_only`, the operator does not rely on it for its own writes. `User`, `Grant` and `Database` resources, and root password changes, connect to the Pod in `status.currentPrimaryPodIndex` instead of the primary `Service`, whose endpoints lag a switchover, and are retried later while a switchover is in progress or while that Pod has `read_only` enabled. This includes [maintenance mode](./maintenance.md) with `readOnly: true`.
+
 A consequence of `semiSyncBootAsReplica` worth planning for: if the operator is unable to reconcile a cluster, a restarted primary stays read-only instead of coming back writable. This is deliberate, since the alternative is a primary accepting writes it cannot guarantee, but it does mean the operator has to be healthy for a primary to recover from a restart. This is why the option is disabled by default.
 
 If you are aiming for better performance, you can disable semi-synchronous replication, and go fully asynchronous, please refer to [configuration](#asynchronous-replication) section for doing so.

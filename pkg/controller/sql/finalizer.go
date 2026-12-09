@@ -79,7 +79,7 @@ func (tf *SqlFinalizer) Finalize(ctx context.Context, resource Resource) (ctrl.R
 	}
 
 	// TODO: connection pooling. See https://github.com/mariadb-operator/mariadb-operator/issues/7.
-	mdbClient, err := sqlClient.NewClientWithMariaDB(ctx, mariadb, tf.RefResolver)
+	mdbClient, err := sqlClient.NewPrimaryClientWithMariaDB(ctx, mariadb, tf.RefResolver)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("error connecting to MariaDB: %v", err)
 	}
