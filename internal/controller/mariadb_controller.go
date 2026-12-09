@@ -43,6 +43,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,6 +52,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlbuilder "sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -267,6 +269,8 @@ func (r *MariaDBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return requeueResult(ctx, &mariadb)
 }
 
+const notReadyRequeueInterval = 10 * time.Second
+
 func shouldSkipPhase(err error) bool {
 	if apierrors.IsNotFound(err) {
 		return true
@@ -278,16 +282,25 @@ func shouldSkipPhase(err error) bool {
 }
 
 func requeueResult(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
+	result := periodicRequeueResult(ctx, mdb)
+	if after, ok := untilReplicaErrorThreshold(mdb, time.Now()); ok && (result.IsZero() || after < result.RequeueAfter) {
+		log.FromContext(ctx).V(1).Info("Replica error below recovery threshold. Requeuing MariaDB...", "after", after)
+		return ctrl.Result{RequeueAfter: after}, nil
+	}
+	return result, nil
+}
+
+func periodicRequeueResult(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) ctrl.Result {
 	if mdb.IsMaintenanceModeEnabled() {
 		log.FromContext(ctx).V(1).Info("Maintenance mode enabled. Requeuing MariaDB...")
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: 10 * time.Second}
 	}
 
 	if mdb.IsTLSEnabled() {
 		log.FromContext(ctx).V(1).Info("Requeuing MariaDB")
-		return ctrl.Result{RequeueAfter: 5 * time.Minute}, nil // ensure certificates get renewed
+		return ctrl.Result{RequeueAfter: 5 * time.Minute} // ensure certificates get renewed
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}
 }
 
 func (r *MariaDBReconciler) reconcileSecret(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
@@ -818,7 +831,7 @@ func (r *MariaDBReconciler) reconcileSecondaryService(ctx context.Context, maria
 func (r *MariaDBReconciler) reconcileSQL(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
 	if !mariadb.IsReady() {
 		log.FromContext(ctx).V(1).Info("MariaDB not ready. Requeuing SQL resources")
-		return ctrl.Result{RequeueAfter: 1 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: notReadyRequeueInterval}, nil
 	}
 	if err := r.reconcileDatabase(ctx, mariadb); err != nil {
 		return ctrl.Result{}, fmt.Errorf("error reconciling database: %v", err)
@@ -1080,7 +1093,7 @@ func (r *MariaDBReconciler) reconcileConnection(ctx context.Context, mariadb *ma
 		return ctrl.Result{}, nil
 	}
 	if !mariadb.IsReady() {
-		return ctrl.Result{RequeueAfter: 1 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: notReadyRequeueInterval}, nil
 	}
 	if mariadb.IsHAEnabled() {
 		if mariadb.Spec.PrimaryConnection != nil {
@@ -1174,20 +1187,26 @@ func (r *MariaDBReconciler) reconcileDefaultConnection(ctx context.Context, mari
 
 func (r *MariaDBReconciler) patchStatus(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
 	patcher patcherMariaDB) error {
-	patch := client.MergeFrom(mariadb.DeepCopy())
+	original := mariadb.DeepCopy()
 	if err := patcher(&mariadb.Status); err != nil {
 		return err
 	}
-	return r.Status().Patch(ctx, mariadb, patch)
+	if equality.Semantic.DeepEqual(original.Status, mariadb.Status) {
+		return nil
+	}
+	return r.Status().Patch(ctx, mariadb, client.MergeFrom(original))
 }
 
 func (r *MariaDBReconciler) patch(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
 	patcher func(*mariadbv1alpha1.MariaDB) error) error {
-	patch := client.MergeFrom(mariadb.DeepCopy())
+	original := mariadb.DeepCopy()
 	if err := patcher(mariadb); err != nil {
 		return err
 	}
-	return r.Patch(ctx, mariadb, patch)
+	if equality.Semantic.DeepEqual(original, mariadb) {
+		return nil
+	}
+	return r.Patch(ctx, mariadb, client.MergeFrom(original))
 }
 
 func (r *MariaDBReconciler) patchMaxScale(ctx context.Context, mxs *mariadbv1alpha1.MaxScale,
@@ -1201,7 +1220,7 @@ func (r *MariaDBReconciler) patchMaxScale(ctx context.Context, mxs *mariadbv1alp
 func (r *MariaDBReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager, env *environment.OperatorEnv,
 	opts controller.Options) error {
 	builder := ctrl.NewControllerManagedBy(mgr).
-		For(&mariadbv1alpha1.MariaDB{}).
+		For(&mariadbv1alpha1.MariaDB{}, ctrlbuilder.WithPredicates(replication.IgnoreReplicaPositionUpdates())).
 		Owns(&mariadbv1alpha1.MaxScale{}).
 		Owns(&mariadbv1alpha1.Connection{}).
 		Owns(&mariadbv1alpha1.Restore{}).

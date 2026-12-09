@@ -3,6 +3,7 @@ package configmap
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
@@ -54,6 +55,9 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req *ReconcileReque
 		return nil
 	}
 
+	if maps.Equal(existingConfigMap.Data, configMap.Data) {
+		return nil
+	}
 	patch := client.MergeFrom(existingConfigMap.DeepCopy())
 	existingConfigMap.Data = configMap.Data
 	return r.Patch(ctx, &existingConfigMap, patch)

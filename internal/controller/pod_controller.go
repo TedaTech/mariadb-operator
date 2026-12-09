@@ -20,6 +20,19 @@ type PodReadinessController interface {
 	ReconcilePodNotReady(context.Context, corev1.Pod, *mariadbv1alpha1.MariaDB) error
 }
 
+type requeueAfterError struct {
+	err   error
+	after time.Duration
+}
+
+func (e *requeueAfterError) Error() string {
+	return e.err.Error()
+}
+
+func (e *requeueAfterError) Unwrap() error {
+	return e.err
+}
+
 // PodController reconciles a Pod object
 type PodController struct {
 	client.Client
@@ -65,9 +78,11 @@ func (r *PodController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 	} else {
 		if err := r.podReadinessController.ReconcilePodNotReady(ctx, pod, mariadb); err != nil {
-			if errors.Is(err, ErrDelayAutomaticFailover) {
-				log.FromContext(ctx).V(1).Info("Delaying primary switchover. Skipping reconciliation of Pod in non Ready state", "pod", pod.Name)
-				return ctrl.Result{RequeueAfter: 1 * time.Second}, nil
+			var requeueErr *requeueAfterError
+			if errors.As(err, &requeueErr) {
+				log.FromContext(ctx).V(1).Info("Requeuing reconciliation of Pod in non Ready state", "pod", pod.Name,
+					"err", err, "after", requeueErr.after)
+				return ctrl.Result{RequeueAfter: requeueErr.after}, nil
 			}
 			log.FromContext(ctx).V(1).Info("Error reconciling Pod in non Ready state", "pod", pod.Name)
 			return ctrl.Result{Requeue: true}, nil //nolint:staticcheck // Requeue gives exponential backoff, which RequeueAfter cannot express.

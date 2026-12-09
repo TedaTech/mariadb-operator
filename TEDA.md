@@ -93,6 +93,7 @@ in CI until 2026-08-21 — see its section.
 | 23 | `fix(pitr): continue the binlog timeline across a switchover` — **needs the data-plane image** | not filed |
 | 24 | `fix(pitr): archive the outgoing primary's last binary log on switchover` — **needs the data-plane image** | not filed |
 | 25 | `feat(api): expose the Pod selector on the MariaDB and MaxScale scale subresource` — **a CRD change** | not filed |
+| 26 | `fix(mariadb): stop the reconcile storm while a cluster is not ready` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -518,6 +519,23 @@ MaxScale scale subresources now read `.status.selector`, which the status phase
 fills with the StatefulSet's Pod selector (`app.kubernetes.io/name`,
 `app.kubernetes.io/instance`). The StatefulSet behind it is untouched, so
 nothing rolls.
+
+### 22 — a not-ready cluster reconciles itself every second (commit 26)
+
+Found on 2026-12-09, when the edunorm productionv2 primary crashed on ENOSPC: the
+operator wrote ~568 requests/min instead of ~45, 5,465 MariaDB writes and each
+of its three ConfigMaps patched ~1,800 times in 30 minutes, none of them
+changing anything. Three things fed it. The status phase writes every replica's
+GTID positions and lag, which change with every transaction, and the MariaDB
+watch reacted to that write, so the controller triggered itself. The SQL and
+Connection phases requeue every second while the cluster is not Ready. And every
+ConfigMap and status patch was sent even when it was empty. The watch now drops
+updates whose only change is replica positions or lag, the not-ready requeue is
+10s, no-op patches are skipped, and a replica error below
+`errorDurationThreshold` requeues at the threshold, which the self-trigger used
+to cover. An automatic failover with no promotion candidate retries after half
+the time the primary has been failing, between 5s and 1m, and a delayed
+failover requeues when the delay ends instead of every second.
 
 ## Evidence
 

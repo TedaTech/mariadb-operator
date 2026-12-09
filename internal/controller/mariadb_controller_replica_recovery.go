@@ -521,9 +521,7 @@ func isRecoverableError(mdb *mariadbv1alpha1.MariaDB, status mariadbv1alpha1.Rep
 	lastSQLErrno := ptr.Deref(status.LastSQLErrno, 0)
 
 	if (lastIOErrno != 0 || lastSQLErrno != 0) && !status.LastErrorTransitionTime.IsZero() {
-		replication := ptr.Deref(mdb.Spec.Replication, mariadbv1alpha1.Replication{})
-		recovery := ptr.Deref(replication.Replica.ReplicaRecovery, mariadbv1alpha1.ReplicaRecovery{})
-		errThreshold := ptr.Deref(recovery.ErrorDurationThreshold, metav1.Duration{Duration: 5 * time.Minute})
+		errThreshold := replicaErrorDurationThreshold(mdb)
 		age := time.Since(status.LastErrorTransitionTime.Time)
 
 		logger.V(1).Info(
@@ -531,18 +529,50 @@ func isRecoverableError(mdb *mariadbv1alpha1.MariaDB, status mariadbv1alpha1.Rep
 			"io-errno", lastIOErrno,
 			"sql-errno", lastSQLErrno,
 			"age", age,
-			"threshold", errThreshold.Duration,
+			"threshold", errThreshold,
 		)
-		if age > errThreshold.Duration {
+		if age > errThreshold {
 			logger.V(1).Info(
 				"Error surpassed threshold",
 				"io-errno", lastIOErrno,
 				"sql-errno", lastSQLErrno,
 				"age", age,
-				"threshold", errThreshold.Duration,
+				"threshold", errThreshold,
 			)
 			return true
 		}
 	}
 	return false
+}
+
+func replicaErrorDurationThreshold(mdb *mariadbv1alpha1.MariaDB) time.Duration {
+	replication := ptr.Deref(mdb.Spec.Replication, mariadbv1alpha1.Replication{})
+	recovery := ptr.Deref(replication.Replica.ReplicaRecovery, mariadbv1alpha1.ReplicaRecovery{})
+	return ptr.Deref(recovery.ErrorDurationThreshold, metav1.Duration{Duration: 5 * time.Minute}).Duration
+}
+
+func untilReplicaErrorThreshold(mdb *mariadbv1alpha1.MariaDB, now time.Time) (time.Duration, bool) {
+	if !shouldReconcileReplicaRecovery(mdb) || !mdb.IsReplicaRecoveryEnabled() || mdb.Status.Replication == nil {
+		return 0, false
+	}
+	threshold := replicaErrorDurationThreshold(mdb)
+	var next time.Duration
+	found := false
+	for _, status := range mdb.Status.Replication.Replicas {
+		if ptr.Deref(status.LastIOErrno, 0) == 0 && ptr.Deref(status.LastSQLErrno, 0) == 0 {
+			continue
+		}
+		if status.LastErrorTransitionTime.IsZero() {
+			continue
+		}
+		remaining := status.LastErrorTransitionTime.Add(threshold).Sub(now)
+		if remaining <= 0 {
+			continue
+		}
+		if !found || remaining < next {
+			next = remaining
+			found = true
+		}
+	}
+	return next, found
 }
