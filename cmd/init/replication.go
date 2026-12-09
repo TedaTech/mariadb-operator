@@ -56,11 +56,6 @@ var replicationCommand = &cobra.Command{
 			os.Exit(1)
 		}
 
-		if err := createReplicationConfig(env, fileManager); err != nil {
-			logger.Error(err, "error creating replication configuration")
-			os.Exit(1)
-		}
-
 		key := types.NamespacedName{
 			Name:      env.MariadbName,
 			Namespace: env.PodNamespace,
@@ -68,7 +63,16 @@ var replicationCommand = &cobra.Command{
 		var mdb mariadbv1alpha1.MariaDB
 		if err := k8sClient.Get(ctx, key, &mdb); err != nil {
 			logger.Error(err, "Error getting MariaDB")
+			if err := createReplicationConfig(env, fileManager, false); err != nil {
+				logger.Error(err, "error creating replication configuration")
+				os.Exit(1)
+			}
 			os.Exit(0)
+		}
+
+		if err := createReplicationConfig(env, fileManager, isReplica(&mdb, *podIndex)); err != nil {
+			logger.Error(err, "error creating replication configuration")
+			os.Exit(1)
 		}
 
 		if err := waitForReplicaRecovery(ctx, env, &mdb, k8sClient); err != nil {
@@ -83,8 +87,12 @@ var replicationCommand = &cobra.Command{
 	},
 }
 
-func createReplicationConfig(env *environment.PodEnvironment, fileManager *filemanager.FileManager) error {
-	replConfig, err := replication.NewReplicationConfig(env)
+func isReplica(mdb *mariadbv1alpha1.MariaDB, podIndex int) bool {
+	return mdb.Status.CurrentPrimaryPodIndex != nil && *mdb.Status.CurrentPrimaryPodIndex != podIndex
+}
+
+func createReplicationConfig(env *environment.PodEnvironment, fileManager *filemanager.FileManager, isReplica bool) error {
+	replConfig, err := replication.NewReplicationConfig(env, isReplica)
 	if err != nil {
 		return err
 	}

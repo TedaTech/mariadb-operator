@@ -102,6 +102,8 @@ Primary-side semi-synchronous replication (`rpl_semi_sync_master_enabled`) is on
 
 `rpl_semi_sync_master_enabled` is a dynamic global variable that does not survive a restart, and by default the configuration file renders it as `ON`. A node therefore boots as a writable semi-synchronous primary, and the operator disables it in the replicas once it reconciles them. Until then, a node with no replicas connected to it waits for an acknowledgement that cannot arrive on every statement it writes to its own binary log.
 
+Every node that is not the current primary boots with `read_only=ON`, regardless of `semiSyncBootAsReplica`, so a replica that restarts while the operator is unavailable does not accept writes. The operator disables `read_only` only in the primary. MariaDB has no `super_read_only`: since MariaDB 10.11, `read_only` also applies to users with `SUPER` and only `READ ONLY ADMIN` bypasses it.
+
 Setting [`semiSyncBootAsReplica`](#configuration) to `true` closes that window: `rpl_semi_sync_master_enabled` is rendered as `OFF` and `read_only` as `ON`, so a node boots read-only and unarmed, and it is made writable only once the operator has enabled semi-synchronous replication on it. The operator connects as root, which holds `READ ONLY ADMIN`, so it can still configure a read-only node.
 
 A consequence of `semiSyncBootAsReplica` worth planning for: if the operator is unable to reconcile a cluster, a restarted primary stays read-only instead of coming back writable. This is deliberate, since the alternative is a primary accepting writes it cannot guarantee, but it does mean the operator has to be healthy for a primary to recover from a restart. This is why the option is disabled by default.

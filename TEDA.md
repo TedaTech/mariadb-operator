@@ -96,6 +96,7 @@ in CI until 2026-08-21 — see its section.
 | 25 | `feat(api): expose the Pod selector on the MariaDB and MaxScale scale subresource` — **a CRD change** | not filed |
 | 26 | `fix(mariadb): stop the reconcile storm while a cluster is not ready` | not filed |
 | 27 | `fix(replication): refuse to rebuild a replica that is ahead of the primary` | not filed |
+| 28 | `fix(replication): boot every non-primary node read-only` — **needs the init image** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -553,6 +554,16 @@ cannot stream from the primary (1236 on a torn binary log tail) is still
 rebuilt when it is not ahead. A refusal sets `ReplicaRecovered=False` with
 reason `ReplicaRecoveryBlocked`; `k8s.mariadb.com/replica-recovery-force`,
 listing the replica Pods, overrides it and is removed once they recover.
+
+### 24 — a restarted replica is writable without the operator (commit 28)
+
+Same incident: replicas restarted while the operator was scaled to zero ran
+`read_only=OFF`, because only the operator's maintenance phase set it. The init
+container now renders `read_only=ON` for every Pod that is not
+`status.currentPrimaryPodIndex`, and the maintenance phase disables it on the
+primary as before. MariaDB has no `super_read_only`; since 10.11 `read_only`
+binds `SUPER` too. Only the init image changes; the Pod template does not, so
+nothing rolls.
 
 ## Evidence
 

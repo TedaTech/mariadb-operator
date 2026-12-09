@@ -11,7 +11,7 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 )
 
-func NewReplicationConfig(env *env.PodEnvironment) ([]byte, error) {
+func NewReplicationConfig(env *env.PodEnvironment, isReplica bool) ([]byte, error) {
 	replEnabled, err := env.IsReplEnabled()
 	if err != nil {
 		return nil, fmt.Errorf("error checking if replication is enabled: %v", err)
@@ -70,9 +70,11 @@ gtid_strict_mode
 {{- with .GtidDomainID }}
 gtid_domain_id={{ . }}
 {{- end }}
+{{- if .ReadOnly }}
+read_only=ON
+{{- end }}
 {{- if .SemiSyncEnabled }}
 {{- if .SemiSyncBootAsReplica }}
-read_only=ON
 rpl_semi_sync_master_enabled=OFF
 {{- else }}
 rpl_semi_sync_master_enabled=ON
@@ -103,6 +105,7 @@ sync_binlog={{ . }}
 		SemiSyncMasterWaitPoint   string
 		SemiSyncMasterWaitNoSlave string
 		SemiSyncBootAsReplica     bool
+		ReadOnly                  bool
 		SyncBinlog                *int
 		ServerID                  int
 	}{
@@ -114,6 +117,7 @@ sync_binlog={{ . }}
 		SemiSyncMasterWaitPoint:   env.MariaDBReplSemiSyncMasterWaitPoint,
 		SemiSyncMasterWaitNoSlave: onOff(semiSyncMasterWaitNoSlave),
 		SemiSyncBootAsReplica:     semiSyncBootAsReplica,
+		ReadOnly:                  isReplica || (semiSyncEnabled && semiSyncBootAsReplica),
 		ServerID:                  serverID,
 		SyncBinlog:                syncBinlog,
 	})
