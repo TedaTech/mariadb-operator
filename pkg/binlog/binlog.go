@@ -143,19 +143,12 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 			break
 		}
 	}
-	if !hasReachedTargetTime && !hasStoppedAtGtidGap && len(binlogs) > 0 {
-		lastBinlog := binlogs[len(binlogs)-1]
-		nextGtid, err := b.findNextGtidInOtherServer(&lastBinlog, currentServerKey, targetTime, logger.WithName("server-exhausted"))
+	if !hasReachedTargetTime && !hasStoppedAtGtidGap {
+		nextGtid, err := b.findGtidAfterExhaustedServer(binlogs, currentServerKey, targetTime, logger)
 		if err != nil {
-			return nil, fmt.Errorf("unable to find next GTID: %v", err)
+			return nil, err
 		}
 		if nextGtid != nil {
-			logger.Info(
-				"No further binlogs in server. Continuing timeline in another server...",
-				"processed-binlog", lastBinlog.BinlogFilename,
-				"processed-gtid", lastBinlog.LastGtid.String(),
-				"next-gtid", nextGtid.String(),
-			)
 			return b.buildTimelineWithBinlogs(binlogs, nextGtid, targetTime, strictMode, logger)
 		}
 	}
@@ -180,6 +173,27 @@ func (b *BinlogIndex) buildTimelineWithBinlogs(binlogs []BinlogMetadata, startGt
 		)
 	}
 	return binlogs, nil
+}
+
+func (b *BinlogIndex) findGtidAfterExhaustedServer(binlogs []BinlogMetadata, currentServer string, targetTime time.Time,
+	logger logr.Logger) (*mariadbrepl.Gtid, error) {
+	if len(binlogs) == 0 {
+		return nil, nil
+	}
+	lastBinlog := binlogs[len(binlogs)-1]
+	nextGtid, err := b.findNextGtidInOtherServer(&lastBinlog, currentServer, targetTime, logger.WithName("server-exhausted"))
+	if err != nil {
+		return nil, fmt.Errorf("unable to find next GTID: %v", err)
+	}
+	if nextGtid != nil {
+		logger.Info(
+			"No further binlogs in server. Continuing timeline in another server...",
+			"processed-binlog", lastBinlog.BinlogFilename,
+			"processed-gtid", lastBinlog.LastGtid.String(),
+			"next-gtid", nextGtid.String(),
+		)
+	}
+	return nextGtid, nil
 }
 
 func (b *BinlogIndex) findNextGtidInOtherServer(lastBinlog *BinlogMetadata, currentServer string, untilTime time.Time,
