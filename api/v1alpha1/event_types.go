@@ -11,6 +11,9 @@ const (
 	ReasonReplicationReplicaSync = "ReplicaSync"
 	// ReasonReplicationReplicaSyncErr indicates that an error has happened while replicas were being synced with primary.
 	ReasonReplicationReplicaSyncErr = "ReplicaSyncErr"
+	// ReasonReplicationSwitchoverBlocked indicates that a switchover was refused before locking the primary, as a replica
+	// can not catch up with it within syncTimeout.
+	ReasonReplicationSwitchoverBlocked = "SwitchoverBlocked"
 	// ReasonReplicationReplicaStalled indicates that a replica is behind the primary and receives no new transactions.
 	ReasonReplicationReplicaStalled = "ReplicaStalled"
 	// ReasonReplicationPrimaryNewSync indicates that the new primary is being synced.

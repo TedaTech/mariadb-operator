@@ -17,6 +17,7 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/hash"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
 	mdbpod "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/wait"
 	appsv1 "k8s.io/api/apps/v1"
@@ -90,6 +91,10 @@ func (r *MariaDBReconciler) reconcileUpdates(ctx context.Context, mdb *mariadbv1
 	if err := r.waitForConfiguredReplica(mdb, logger); err != nil {
 		// returns ErrSkipReconciliationPhase if no configured replica detected
 		return ctrl.Result{}, err
+	}
+
+	if result, err := r.waitForReplicaSyncBeforeSwitchover(ctx, mdb, logger); !result.IsZero() || err != nil {
+		return result, err
 	}
 
 	if err := r.triggerSwitchover(ctx, mdb, logger); err != nil {
@@ -405,6 +410,30 @@ func (r *MariaDBReconciler) triggerMaxScaleSwitchover(ctx context.Context, maria
 		}
 		return errors.New("MaxScale switchover did not start")
 	})
+}
+
+// waitForReplicaSyncBeforeSwitchover holds the update while the primary switchover it is about to trigger would fence the
+// primary and then time out waiting for a replica: the switchover would retry, and keep the primary locked, forever.
+func (r *MariaDBReconciler) waitForReplicaSyncBeforeSwitchover(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
+	logger logr.Logger) (ctrl.Result, error) {
+	if !shouldTriggerSwitchover(mariadb) || mariadb.IsMaxScaleEnabled() || mariadb.Status.CurrentPrimaryPodIndex == nil {
+		return ctrl.Result{}, nil
+	}
+	clientSet := sql.NewClientSet(mariadb, r.RefResolver)
+	defer clientSet.Close()
+
+	blocker, err := replication.SwitchoverSyncBlocker(ctx, mariadb, clientSet, *mariadb.Status.CurrentPrimaryPodIndex)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("error checking replica sync before switchover: %v", err)
+	}
+	if blocker == "" {
+		return ctrl.Result{}, nil
+	}
+	logger.Info("Waiting for replicas to be able to sync before switching the primary. Requeuing...", "reason", blocker)
+	r.Recorder.Eventf(mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationSwitchoverBlocked,
+		mariadbv1alpha1.ReasonReplicationSwitchoverBlocked,
+		"Update waits before switching the primary, which stays writable: %s", blocker)
+	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 }
 
 func shouldTriggerSwitchover(mariadb *mariadbv1alpha1.MariaDB) bool {
