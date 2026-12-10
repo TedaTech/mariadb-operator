@@ -585,6 +585,11 @@ func (r *MariaDBReconciler) getEmptyReplicasToRestore(ctx context.Context, mdb *
 }
 
 func (r *MariaDBReconciler) replicaNeedsBackupRestore(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, podIndex int) (bool, error) {
+	var pod corev1.Pod
+	podKey := types.NamespacedName{Name: stsobj.PodName(mdb.ObjectMeta, podIndex), Namespace: mdb.Namespace}
+	if err := r.Get(ctx, podKey, &pod); err == nil && replicationctrl.InitReportsEmptyDatadir(&pod) {
+		return true, nil
+	}
 	client, err := sql.NewInternalClientWithPodIndex(ctx, mdb, r.RefResolver, podIndex)
 	if err != nil {
 		return false, fmt.Errorf("error getting SQL client: %v", err)

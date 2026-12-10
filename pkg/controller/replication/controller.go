@@ -18,8 +18,10 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/environment"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/refresolver"
+	replicationresources "github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -544,6 +546,20 @@ func ReplicaNeedsBackupRestore(ctx context.Context, mariadb *mariadbv1alpha1.Mar
 
 func replicaNeedsBackupRestore(mariadb *mariadbv1alpha1.MariaDB, isReplicaConfigured bool, gtidCurrentPos string) bool {
 	return RestoresEmptyReplicasFromBackup(mariadb) && !isReplicaConfigured && gtidCurrentPos == ""
+}
+
+func InitReportsEmptyDatadir(pod *corev1.Pod) bool {
+	for _, status := range pod.Status.InitContainerStatuses {
+		if status.Name != builder.InitContainerName {
+			continue
+		}
+		terminated := status.State.Terminated
+		if status.State.Waiting != nil {
+			terminated = status.LastTerminationState.Terminated
+		}
+		return terminated != nil && terminated.Message == replicationresources.EmptyDatadirTerminationMessage
+	}
+	return false
 }
 
 func RestoresEmptyReplicasFromBackup(mariadb *mariadbv1alpha1.MariaDB) bool {

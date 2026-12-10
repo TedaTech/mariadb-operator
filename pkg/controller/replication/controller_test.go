@@ -4,8 +4,11 @@ import (
 	"testing"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	conditions "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
+	replicationresources "github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/stretchr/testify/assert"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -313,6 +316,69 @@ func TestReplicaNeedsBackupRestore(t *testing.T) {
 			got := replicaNeedsBackupRestore(tt.mdb(), tt.isReplicaConfigured, tt.gtidCurrentPos)
 			if got != tt.want {
 				t.Errorf("replicaNeedsBackupRestore() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInitReportsEmptyDatadir(t *testing.T) {
+	emptyDatadir := &corev1.ContainerStateTerminated{ExitCode: 1, Message: replicationresources.EmptyDatadirTerminationMessage}
+	tests := []struct {
+		name   string
+		status corev1.ContainerStatus
+		want   bool
+	}{
+		{
+			name:   "init container exited on an empty datadir",
+			status: corev1.ContainerStatus{Name: builder.InitContainerName, State: corev1.ContainerState{Terminated: emptyDatadir}},
+			want:   true,
+		},
+		{
+			name: "init container backing off after exiting on an empty datadir",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: true,
+		},
+		{
+			name: "init container running again after exiting on an empty datadir",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: false,
+		},
+		{
+			name: "init container completed after a restore",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: false,
+		},
+		{
+			name: "init container failed for another reason",
+			status: corev1.ContainerStatus{
+				Name:  builder.InitContainerName,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: "boom"}},
+			},
+			want: false,
+		},
+		{
+			name:   "another init container reporting the message",
+			status: corev1.ContainerStatus{Name: "user-init", State: corev1.ContainerState{Terminated: emptyDatadir}},
+			want:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{tt.status}}}
+			if got := InitReportsEmptyDatadir(pod); got != tt.want {
+				t.Errorf("InitReportsEmptyDatadir() = %v, want %v", got, tt.want)
 			}
 		})
 	}

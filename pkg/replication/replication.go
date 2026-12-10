@@ -13,5 +13,6 @@ var (
 	MasterInfoFileName = "master.info"
 	// RelayLogFileName is the log file where the replicas keep a record of the transactions synced from the primary.
 	// See: https://mariadb.com/docs/server/server-management/server-monitoring-logs/binary-log/relay-log.
-	RelayLogFileName = "relay-log.info"
+	RelayLogFileName               = "relay-log.info"
+	EmptyDatadirTerminationMessage = "replica datadir is empty and must be restored from a PhysicalBackup"
 )
