@@ -132,3 +132,46 @@ func TestBlockedSwitchoverNeverLocksThePrimary(t *testing.T) {
 		t.Fatal("the primary must not be locked when the switchover is blocked")
 	}
 }
+
+type fakePrimaryFence struct {
+	calls     []string
+	unlockErr error
+}
+
+func (f *fakePrimaryFence) UnlockTables(context.Context) error {
+	f.calls = append(f.calls, "UnlockTables")
+	return f.unlockErr
+}
+
+func (f *fakePrimaryFence) DisableReadOnly(context.Context) error {
+	f.calls = append(f.calls, "DisableReadOnly")
+	return nil
+}
+
+func TestFailedSyncReleasesThePrimary(t *testing.T) {
+	syncErr := errors.New("error waiting for replica sync: timeout")
+
+	primary := &fakePrimaryFence{}
+	err := releasePrimaryAfterFailedSync(context.Background(), primary, syncErr, logr.Discard())
+	if !errors.Is(err, syncErr) {
+		t.Errorf("expected the sync error to be returned, got %v", err)
+	}
+	if want := []string{"UnlockTables", "DisableReadOnly"}; !slices.Equal(primary.calls, want) {
+		t.Errorf("expected the primary to be unlocked and made writable, got calls %v", primary.calls)
+	}
+
+	primary = &fakePrimaryFence{unlockErr: errors.New("connection lost")}
+	err = releasePrimaryAfterFailedSync(context.Background(), primary, syncErr, logr.Discard())
+	if !errors.Is(err, syncErr) {
+		t.Errorf("expected the sync error to be returned, got %v", err)
+	}
+	if !slices.Contains(primary.calls, "DisableReadOnly") {
+		t.Errorf("expected read_only to be disabled even when unlocking fails, got calls %v", primary.calls)
+	}
+
+	primary = &fakePrimaryFence{}
+	if err := releasePrimaryAfterFailedSync(context.Background(), primary, nil, logr.Discard()); err != nil ||
+		len(primary.calls) != 0 {
+		t.Errorf("a successful sync must leave the primary fenced, got err %v and calls %v", err, primary.calls)
+	}
+}

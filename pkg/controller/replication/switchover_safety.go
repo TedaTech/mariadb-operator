@@ -2,12 +2,14 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
@@ -28,6 +30,11 @@ type switchoverReplica interface {
 	ReplicaMasterHost(ctx context.Context) (string, error)
 	GtidCurrentPos(ctx context.Context) (string, error)
 	WaitForReplicaGtid(ctx context.Context, gtid string, timeout time.Duration) error
+}
+
+type primaryFence interface {
+	UnlockTables(ctx context.Context) error
+	DisableReadOnly(ctx context.Context) error
 }
 
 func replicaSyncTimeout(mariadb *mariadbv1alpha1.MariaDB) time.Duration {
@@ -120,4 +127,31 @@ func replicaSyncBlocker(ctx context.Context, primaryGtidBinlogPos, primaryHost s
 		return fmt.Sprintf("%s and did not catch up within syncTimeout %s: %v", gap.String(), syncTimeout, err)
 	}
 	return ""
+}
+
+func releasePrimary(ctx context.Context, primary primaryFence, logger logr.Logger) error {
+	logger.Info("Unlocking primary")
+	unlockErr := primary.UnlockTables(ctx)
+	if unlockErr != nil {
+		unlockErr = fmt.Errorf("error unlocking primary: %v", unlockErr)
+	}
+	logger.Info("Disabling readonly in primary")
+	readOnlyErr := primary.DisableReadOnly(ctx)
+	if readOnlyErr != nil {
+		readOnlyErr = fmt.Errorf("error disabling readonly in primary: %v", readOnlyErr)
+	}
+	return errors.Join(unlockErr, readOnlyErr)
+}
+
+// releasePrimaryAfterFailedSync unlocks the primary and makes it writable again when the replicas could not be synced.
+// The switchover restarts from its first phase on the next reconcile, and a primary left fenced until then is a write
+// outage for as long as the sync keeps failing.
+func releasePrimaryAfterFailedSync(ctx context.Context, primary primaryFence, syncErr error, logger logr.Logger) error {
+	if syncErr == nil {
+		return nil
+	}
+	if err := releasePrimary(ctx, primary, logger); err != nil {
+		return errors.Join(syncErr, err)
+	}
+	return syncErr
 }

@@ -125,7 +125,7 @@ func (r *ReplicationReconciler) switchoverPhases() []switchoverPhase {
 		},
 		{
 			name:      "Wait sync",
-			reconcile: r.waitSync,
+			reconcile: r.waitSyncOrReleasePrimary,
 		},
 		{
 			name:      "Configure new primary",
@@ -216,15 +216,8 @@ func (r *ReplicationReconciler) reconcileStaleSwitchover(ctx context.Context, re
 	if err != nil {
 		return fmt.Errorf("error getting current primary client: %v", err)
 	}
-
-	logger.Info("Unlocking primary")
-	if err := currentPrimaryClient.UnlockTables(ctx); err != nil {
-		return fmt.Errorf("error unlocking primary: %v", err)
-	}
-
-	logger.Info("Disabling readonly in primary")
-	if err := currentPrimaryClient.DisableReadOnly(ctx); err != nil {
-		return fmt.Errorf("error disabling readonly in primary: %v", err)
+	if err := releasePrimary(ctx, currentPrimaryClient, logger); err != nil {
+		return err
 	}
 
 	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
@@ -271,11 +264,22 @@ func (r *ReplicationReconciler) setPrimaryReadOnly(ctx context.Context, req *Rec
 	return client.EnableReadOnly(ctx)
 }
 
-func (r *ReplicationReconciler) waitSync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
-	if req.currentPrimaryReady {
-		return r.waitForReplicaSync(ctx, req, logger)
+func (r *ReplicationReconciler) waitSyncOrReleasePrimary(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
+	if !req.currentPrimaryReady {
+		return r.waitForNewPrimarySync(ctx, req, logger)
 	}
-	return r.waitForNewPrimarySync(ctx, req, logger)
+	syncErr := r.waitForReplicaSync(ctx, req, logger)
+	if syncErr == nil {
+		return nil
+	}
+	primaryClient, err := req.replClientSet.currentPrimaryClient(ctx)
+	if err != nil {
+		return errors.Join(syncErr, err)
+	}
+	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationPrimaryUnlocked,
+		mariadbv1alpha1.ReasonReplicationPrimaryUnlocked, "Replica sync failed, unlocking the primary and disabling read_only: %v",
+		syncErr)
+	return releasePrimaryAfterFailedSync(ctx, primaryClient, syncErr, logger)
 }
 
 func (r *ReplicationReconciler) waitForReplicaSync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
