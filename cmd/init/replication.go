@@ -2,6 +2,7 @@ package init
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -14,12 +15,18 @@ import (
 	replicationresources "github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const replicationConfigFile = "0-replication.cnf"
+const (
+	replicationConfigFile = "0-replication.cnf"
+	systemSchemaDir       = "mysql"
+)
+
+var errEmptyReplicaDatadir = errors.New(replicationresources.EmptyDatadirTerminationMessage)
 
 var replicationCommand = &cobra.Command{
 	Use:   "replication",
@@ -79,6 +86,15 @@ var replicationCommand = &cobra.Command{
 			logger.Error(err, "error waiting for replica recovery")
 			os.Exit(1)
 		}
+		if err := ensureReplicaDatadirRestored(&mdb, *podIndex, fileManager); err != nil {
+			logger.Error(err, "error checking replica datadir")
+			if errors.Is(err, errEmptyReplicaDatadir) {
+				if err := os.WriteFile(corev1.TerminationMessagePathDefault, []byte(err.Error()), 0644); err != nil {
+					logger.Error(err, "error writing termination message")
+				}
+			}
+			os.Exit(1)
+		}
 		if err := cleanupReplicaState(fileManager, &mdb, *podIndex); err != nil {
 			logger.Error(err, "error cleaning up replica state")
 			os.Exit(1)
@@ -119,6 +135,20 @@ func waitForReplicaRecovery(ctx context.Context, env *environment.PodEnvironment
 		}
 		return true, nil
 	})
+}
+
+func ensureReplicaDatadirRestored(mdb *mariadbv1alpha1.MariaDB, podIndex int, fileManager *filemanager.FileManager) error {
+	if !isReplica(mdb, podIndex) || !replication.RestoresEmptyReplicasFromBackup(mdb) {
+		return nil
+	}
+	hasDatadir, err := fileManager.StateFileExists(systemSchemaDir)
+	if err != nil {
+		return fmt.Errorf("error checking datadir: %v", err)
+	}
+	if !hasDatadir {
+		return errEmptyReplicaDatadir
+	}
+	return nil
 }
 
 // Cleanup previous replica state files during initialization

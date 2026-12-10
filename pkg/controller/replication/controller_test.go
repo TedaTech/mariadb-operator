@@ -1,13 +1,23 @@
 package replication
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	volumesnapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	conditions "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
+	replicationresources "github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/stretchr/testify/assert"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -313,6 +323,161 @@ func TestReplicaNeedsBackupRestore(t *testing.T) {
 			got := replicaNeedsBackupRestore(tt.mdb(), tt.isReplicaConfigured, tt.gtidCurrentPos)
 			if got != tt.want {
 				t.Errorf("replicaNeedsBackupRestore() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInitReportsEmptyDatadir(t *testing.T) {
+	emptyDatadir := &corev1.ContainerStateTerminated{ExitCode: 1, Message: replicationresources.EmptyDatadirTerminationMessage}
+	tests := []struct {
+		name   string
+		status corev1.ContainerStatus
+		want   bool
+	}{
+		{
+			name:   "init container exited on an empty datadir",
+			status: corev1.ContainerStatus{Name: builder.InitContainerName, State: corev1.ContainerState{Terminated: emptyDatadir}},
+			want:   true,
+		},
+		{
+			name: "init container backing off after exiting on an empty datadir",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: true,
+		},
+		{
+			name: "init container running again after exiting on an empty datadir",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: false,
+		},
+		{
+			name: "init container completed after a restore",
+			status: corev1.ContainerStatus{
+				Name:                 builder.InitContainerName,
+				State:                corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+				LastTerminationState: corev1.ContainerState{Terminated: emptyDatadir},
+			},
+			want: false,
+		},
+		{
+			name: "init container failed for another reason",
+			status: corev1.ContainerStatus{
+				Name:  builder.InitContainerName,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: "boom"}},
+			},
+			want: false,
+		},
+		{
+			name:   "another init container reporting the message",
+			status: corev1.ContainerStatus{Name: "user-init", State: corev1.ContainerState{Terminated: emptyDatadir}},
+			want:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{tt.status}}}
+			if got := InitReportsEmptyDatadir(pod); got != tt.want {
+				t.Errorf("InitReportsEmptyDatadir() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+type fakeReplicaDatadir struct {
+	gtidCurrentPos string
+	hasUserTables  bool
+}
+
+func (f fakeReplicaDatadir) GtidCurrentPos(context.Context) (string, error) {
+	return f.gtidCurrentPos, nil
+}
+
+func (f fakeReplicaDatadir) HasUserTables(context.Context) (bool, error) {
+	return f.hasUserTables, nil
+}
+
+func TestForcedReplicaConfigurationRefusesEmptyDatadir(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := volumesnapshotv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	snapshotKey := types.NamespacedName{Name: "mariadb-repl-pb-scaleout", Namespace: "default"}
+	snapshot := &volumesnapshotv1.VolumeSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        snapshotKey.Name,
+			Namespace:   snapshotKey.Namespace,
+			Annotations: map[string]string{metadata.GtidAnnotation: "0-10-42"},
+		},
+	}
+	configured := func() *mariadbv1alpha1.MariaDB {
+		mdb := freshMariadbWithReplication()
+		conditions.SetReplicationConfigured(&mdb.Status)
+		return mdb
+	}
+	empty := fakeReplicaDatadir{}
+
+	tests := []struct {
+		name    string
+		mdb     *mariadbv1alpha1.MariaDB
+		opts    []ReconcilePodOpt
+		replica fakeReplicaDatadir
+		wantErr error
+	}{
+		{
+			name:    "agent GTID branch refuses an empty datadir",
+			mdb:     configured(),
+			opts:    []ReconcilePodOpt{WithForceReplicaConfiguration(true)},
+			replica: empty,
+			wantErr: errEmptyReplicaDatadir,
+		},
+		{
+			name:    "VolumeSnapshot GTID branch refuses an empty datadir",
+			mdb:     configured(),
+			opts:    []ReconcilePodOpt{WithForceReplicaConfiguration(true), WithVolumeSnapshotKey(&snapshotKey)},
+			replica: empty,
+			wantErr: errEmptyReplicaDatadir,
+		},
+		{
+			name:    "VolumeSnapshot GTID branch configures a datadir holding a GTID position",
+			mdb:     configured(),
+			opts:    []ReconcilePodOpt{WithForceReplicaConfiguration(true), WithVolumeSnapshotKey(&snapshotKey)},
+			replica: fakeReplicaDatadir{gtidCurrentPos: "0-10-42"},
+		},
+		{
+			name:    "VolumeSnapshot GTID branch configures a datadir holding user tables",
+			mdb:     configured(),
+			opts:    []ReconcilePodOpt{WithForceReplicaConfiguration(true), WithVolumeSnapshotKey(&snapshotKey)},
+			replica: fakeReplicaDatadir{hasUserTables: true},
+		},
+		{
+			name:    "initial bootstrap configures replicas without checking the datadir",
+			mdb:     freshMariadbWithReplication(),
+			opts:    []ReconcilePodOpt{WithForceReplicaConfiguration(true), WithVolumeSnapshotKey(&snapshotKey)},
+			replica: empty,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &ReplicationReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(snapshot).Build()}
+			req := &ReconcileRequest{mariadb: tt.mdb}
+
+			_, err := r.getReplicaOpts(context.Background(), req, "mariadb-repl-2", 2, tt.replica, logf.Log, tt.opts...)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("expected error %v, got: %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

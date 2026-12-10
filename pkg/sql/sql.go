@@ -570,6 +570,16 @@ func (c *Client) AlterUser(ctx context.Context, accountName string, createUserOp
 	return c.Exec(ctx, query)
 }
 
+func (c *Client) HasUserTables(ctx context.Context) (bool, error) {
+	row := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM information_schema.TABLES "+
+		"WHERE TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')")
+	var count int
+	if err := row.Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (c *Client) UserExists(ctx context.Context, username, host string) (bool, error) {
 	row := c.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM mysql.user WHERE user=? AND host=?", username, host)
 	var count int
