@@ -268,17 +268,21 @@ func MergeByDomain(gtids ...[]Gtid) []Gtid {
 	return union
 }
 
-func GtidsAhead(gtids, reference []Gtid) []Gtid {
-	referenceByDomain := make(map[uint32]Gtid, len(reference))
-	for _, gtid := range reference {
-		referenceByDomain[gtid.DomainID] = gtid
-	}
-	var ahead []Gtid
+func GtidsOutsideHistory(gtids, history []Gtid) []Gtid {
+	var outside []Gtid
 	for _, gtid := range gtids {
-		ref, ok := referenceByDomain[gtid.DomainID]
-		if !ok || gtid.SequenceID > ref.SequenceID {
-			ahead = append(ahead, gtid)
+		if !isInHistory(gtid, history) {
+			outside = append(outside, gtid)
 		}
 	}
-	return ahead
+	return outside
+}
+
+func isInHistory(gtid Gtid, history []Gtid) bool {
+	for _, known := range history {
+		if known.DomainID == gtid.DomainID && known.ServerID == gtid.ServerID && known.SequenceID >= gtid.SequenceID {
+			return true
+		}
+	}
+	return false
 }

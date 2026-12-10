@@ -258,7 +258,7 @@ The steps involved in the switchover operation are:
 3. Wait until all the replicas are in sync with the current primary. The timeout for this step can be configured via the `spec.replication.replica.syncTimeout` option. If the timeout is reached, the switchover operation will be retried from the beginning.
 4. Promote the selected replica to be the new primary.
 5. Connect replicas to the new primary.
-6. Change the current primary to be a replica of the new primary.
+6. Change the current primary to be a replica of the new primary. Before releasing its lock, the operator sets `read_only` again and kills every client connection on it, sparing replication and server threads, so that no write that was waiting for the lock commits on the demoted primary. Writes from users with the `READ ONLY ADMIN` privilege, such as root, ignore `read_only` and would otherwise create errant GTIDs on it.
 
 If the switchover operation is stuck waiting for replicas to be in sync, you can check the `MariaDB` status to identify which replicas are causing the issue. Furthermore, if still in this step, you can cancel the switchover operation by setting back the `spec.replication.primary.podIndex` field back to the previous primary index.
 
@@ -554,12 +554,12 @@ mariadb-repl   True    Running   mariadb-repl-1   ReplicasFirstPrimaryLast   3d6
 > [!TIP]
 > You have the ability to cancel the recovery operation by setting `spec.replication.replica.recovery.enabled=false`.
 
-A replica is only rebuilt from the primary when that cannot discard data the primary does not have. Before recovering a replica that reported an error, the operator compares the replica's `gtid_current_pos` and `gtid_io_pos` with the primary's `gtid_binlog_pos`, and refuses the recovery when:
+A replica is only rebuilt from the primary when that cannot discard data the primary does not have. Before recovering a replica that reported an error, the operator compares the replica's `gtid_current_pos` and `gtid_io_pos` with the primary's GTID history, its `gtid_binlog_state` and `gtid_slave_pos`, and refuses the recovery when:
 
-- the replica holds a transaction, in any replication domain, with a sequence number higher than the primary's. This happens when a primary loses its last commits in a crash recovery, while its replicas had already received them.
+- the replica holds a transaction that is not in the primary's history: the primary has no GTID in the same replication domain and from the same server ID with an equal or higher sequence number. This happens when a primary loses its last commits in a crash recovery, while its replicas had already received them, and when a demoted primary commits an errant transaction, such as `0-11-5819` while the primary is at `0-10-5900`. Sequence numbers alone do not detect the latter, so the refusal does not lift as the primary advances.
 - the replica SQL thread stopped on error `1062` (duplicate entry) or `1032` (record not found), which means the data of the replica and the primary diverged.
 
-A replica that cannot stream from the primary, for instance error `1236` after a torn binary log on the primary, is still recovered when it is not ahead of it.
+A replica that cannot stream from the primary, for instance error `1236` after a torn binary log on the primary, is still recovered when its transactions are in the primary's history. The check is conservative: a replica whose last transaction came from a server the primary has no record of, for instance one left on the previous primary during a failover, is refused too.
 
 A refused recovery sets the `ReplicaRecovered` condition to `False` with the `ReplicaRecoveryBlocked` reason and both GTID positions in its message, and emits a warning event. Once the data has been reconciled by hand, or to rebuild the replicas anyway and discard the transactions only they hold, list the replica Pods in the `k8s.mariadb.com/replica-recovery-force` annotation. The operator removes the annotation once the replicas are recovered:
 

@@ -24,6 +24,8 @@ var (
 	// already passed. Both mean "the binary log is ahead of the value you are assigning".
 	// Ref: https://mariadb.com/docs/server/reference/error-codes/mariadb-error-codes-1900-to-1999/e1947
 	SQLGtidSlavePosBehindBinlog = 1947
+	// Ref: https://mariadb.com/docs/server/reference/error-codes/mariadb-error-codes-1000-to-1099/e1094
+	SQLNoSuchThread = 1094
 	// Ref: https://mariadb.com/docs/server/reference/error-codes/mariadb-error-codes-1000-to-1099/e1095
 	SQLYouAreNotOwnerOfThread = 1095
 	// Error 1193 (HY000): Unknown system variable 'wsrep_on'

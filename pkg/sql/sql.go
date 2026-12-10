@@ -129,7 +129,8 @@ func WithTimeout(d time.Duration) Opt {
 }
 
 type Client struct {
-	db *sql.DB
+	db       *sql.DB
+	lockConn *sql.Conn
 }
 
 func NewClient(clientOpts ...Opt) (*Client, error) {
@@ -368,6 +369,10 @@ func ConnectWithOpts(opts Opts) (*sql.DB, error) {
 }
 
 func (c *Client) Close() error {
+	if c.lockConn != nil {
+		c.lockConn.Close()
+		c.lockConn = nil
+	}
 	return c.db.Close()
 }
 
@@ -721,11 +726,26 @@ func (c *Client) SetSystemVariable(ctx context.Context, variable string, value s
 }
 
 func (c *Client) LockTablesWithReadLock(ctx context.Context) error {
-	return c.Exec(ctx, "FLUSH TABLES WITH READ LOCK;")
+	if c.lockConn == nil {
+		conn, err := c.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		c.lockConn = conn
+	}
+	_, err := c.lockConn.ExecContext(ctx, "FLUSH TABLES WITH READ LOCK;")
+	return err
 }
 
 func (c *Client) UnlockTables(ctx context.Context) error {
-	return c.Exec(ctx, "UNLOCK TABLES;")
+	if c.lockConn == nil {
+		return c.Exec(ctx, "UNLOCK TABLES;")
+	}
+	conn := c.lockConn
+	c.lockConn = nil
+	defer conn.Close()
+	_, err := conn.ExecContext(ctx, "UNLOCK TABLES;")
+	return err
 }
 
 func (c *Client) GetReadOnly(ctx context.Context) (bool, error) {
@@ -913,6 +933,10 @@ func (c *Client) ResetBinlogState(ctx context.Context, binlogState string) error
 
 func (c *Client) GtidCurrentPos(ctx context.Context) (string, error) {
 	return c.SystemVariable(ctx, "gtid_current_pos")
+}
+
+func (c *Client) GtidSlavePos(ctx context.Context) (string, error) {
+	return c.SystemVariable(ctx, "gtid_slave_pos")
 }
 
 func (c *Client) SetGtidSlavePos(ctx context.Context, gtid string) error {

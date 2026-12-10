@@ -152,14 +152,14 @@ func (r *MariaDBReconciler) replicaRecoveryBlockers(ctx context.Context, mariadb
 		return nil
 	}
 
-	primaryGtidBinlogPos, err := r.primaryGtidBinlogPos(ctx, mariadb)
+	primaryGtidHistory, err := r.primaryGtidHistory(ctx, mariadb)
 	if err != nil {
 		return []string{fmt.Sprintf("unable to compare replicas %v with the primary: %v", unverified, err)}
 	}
 	replicationStatus := ptr.Deref(mariadb.Status.Replication, mariadbv1alpha1.ReplicationStatus{})
 	var blockers []string
 	for _, replica := range unverified {
-		blocker, err := replicationctrl.ReplicaRecoveryBlocker(replicationStatus.Replicas[replica], primaryGtidBinlogPos)
+		blocker, err := replicationctrl.ReplicaRecoveryBlocker(replicationStatus.Replicas[replica], primaryGtidHistory)
 		if err != nil {
 			blocker = fmt.Sprintf("unable to compare with the primary: %v", err)
 		}
@@ -170,7 +170,7 @@ func (r *MariaDBReconciler) replicaRecoveryBlockers(ctx context.Context, mariadb
 	return blockers
 }
 
-func (r *MariaDBReconciler) primaryGtidBinlogPos(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (string, error) {
+func (r *MariaDBReconciler) primaryGtidHistory(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (string, error) {
 	if mariadb.Status.CurrentPrimaryPodIndex == nil {
 		return "", errors.New("'status.currentPrimaryPodIndex' must be set")
 	}
@@ -180,7 +180,22 @@ func (r *MariaDBReconciler) primaryGtidBinlogPos(ctx context.Context, mariadb *m
 		return "", fmt.Errorf("error getting primary SQL client: %v", err)
 	}
 	defer client.Close()
-	return client.GtidBinlogPos(ctx)
+
+	binlogState, err := client.GtidBinlogState(ctx)
+	if err != nil {
+		return "", fmt.Errorf("error getting primary gtid_binlog_state: %v", err)
+	}
+	slavePos, err := client.GtidSlavePos(ctx)
+	if err != nil {
+		return "", fmt.Errorf("error getting primary gtid_slave_pos: %v", err)
+	}
+	var history []string
+	for _, pos := range []string{binlogState, slavePos} {
+		if pos != "" {
+			history = append(history, pos)
+		}
+	}
+	return strings.Join(history, ","), nil
 }
 
 func (r *MariaDBReconciler) reconcileReplicaRecoveryError(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
