@@ -11,7 +11,7 @@ import (
 
 var dataDivergenceSQLErrnos = []int{1062, 1032}
 
-func ReplicaRecoveryBlocker(replica mariadbv1alpha1.ReplicaStatus, primaryGtidBinlogPos string) (string, error) {
+func ReplicaRecoveryBlocker(replica mariadbv1alpha1.ReplicaStatus, primaryGtidHistory string) (string, error) {
 	if sqlErrno := ptr.Deref(replica.LastSQLErrno, 0); slices.Contains(dataDivergenceSQLErrnos, sqlErrno) {
 		return fmt.Sprintf("replica SQL thread stopped on error %d, its data diverged from the primary", sqlErrno), nil
 	}
@@ -28,19 +28,19 @@ func ReplicaRecoveryBlocker(replica mariadbv1alpha1.ReplicaStatus, primaryGtidBi
 		replicaGtids = append(replicaGtids, gtids...)
 	}
 	var primaryGtids []replication.Gtid
-	if primaryGtidBinlogPos != "" {
-		gtids, err := replication.ParseAllGtids(primaryGtidBinlogPos)
+	if primaryGtidHistory != "" {
+		gtids, err := replication.ParseAllGtids(primaryGtidHistory)
 		if err != nil {
-			return "", fmt.Errorf("error parsing primary gtid_binlog_pos %q: %v", primaryGtidBinlogPos, err)
+			return "", fmt.Errorf("error parsing primary GTID history %q: %v", primaryGtidHistory, err)
 		}
 		primaryGtids = gtids
 	}
 
-	if ahead := replication.GtidsAhead(replicaGtids, primaryGtids); len(ahead) > 0 {
-		return fmt.Sprintf("replica holds transactions up to %s (gtid_current_pos %q, gtid_io_pos %q) "+
-			"that are not in the primary gtid_binlog_pos %q",
-			replication.GtidsToString(ahead...), ptr.Deref(replica.GtidCurrentPos, ""), ptr.Deref(replica.GtidIOPos, ""),
-			primaryGtidBinlogPos), nil
+	if diverged := replication.GtidsOutsideHistory(replicaGtids, primaryGtids); len(diverged) > 0 {
+		return fmt.Sprintf("replica holds transactions %s (gtid_current_pos %q, gtid_io_pos %q) "+
+			"that are not in the primary GTID history %q",
+			replication.GtidsToString(diverged...), ptr.Deref(replica.GtidCurrentPos, ""), ptr.Deref(replica.GtidIOPos, ""),
+			primaryGtidHistory), nil
 	}
 	return "", nil
 }

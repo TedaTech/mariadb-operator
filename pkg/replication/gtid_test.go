@@ -318,49 +318,100 @@ func TestMergeByDomain(t *testing.T) {
 	}
 }
 
-func TestGtidsAhead(t *testing.T) {
+func TestGtidsOutsideHistory(t *testing.T) {
+	gtid := func(domain, server uint32, sequence uint64) Gtid {
+		return Gtid{DomainID: domain, ServerID: server, SequenceID: sequence}
+	}
 	tests := []struct {
-		name      string
-		gtids     []Gtid
-		reference []Gtid
-		want      []Gtid
+		name    string
+		gtids   []Gtid
+		history []Gtid
+		want    []Gtid
 	}{
 		{
-			name:      "behind",
-			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 5}},
-			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
-			want:      nil,
+			name:    "behind on the same server",
+			gtids:   []Gtid{gtid(0, 10, 5)},
+			history: []Gtid{gtid(0, 10, 8)},
+			want:    nil,
 		},
 		{
-			name:      "equal",
-			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
-			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 8}},
-			want:      nil,
+			name:    "equal",
+			gtids:   []Gtid{gtid(0, 10, 8)},
+			history: []Gtid{gtid(0, 10, 8)},
+			want:    nil,
 		},
 		{
-			name:      "ahead in the same domain",
-			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117498}},
-			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117301}},
-			want:      []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 15117498}},
+			name:    "ahead on the same server",
+			gtids:   []Gtid{gtid(0, 10, 15117498)},
+			history: []Gtid{gtid(0, 10, 15117301)},
+			want:    []Gtid{gtid(0, 10, 15117498)},
 		},
 		{
-			name:      "domain unknown to the reference",
-			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}, {DomainID: 1, ServerID: 11, SequenceID: 2}},
-			reference: []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
-			want:      []Gtid{{DomainID: 1, ServerID: 11, SequenceID: 2}},
+			name:    "errant transaction of another server behind the primary",
+			gtids:   []Gtid{gtid(0, 11, 5819)},
+			history: []Gtid{gtid(0, 10, 5900)},
+			want:    []Gtid{gtid(0, 11, 5819)},
 		},
 		{
-			name:      "empty reference",
-			gtids:     []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
-			reference: nil,
-			want:      []Gtid{{DomainID: 0, ServerID: 10, SequenceID: 3}},
+			name:    "errant transaction at the sequence the primary also used",
+			gtids:   []Gtid{gtid(0, 11, 5900)},
+			history: []Gtid{gtid(0, 10, 5900)},
+			want:    []Gtid{gtid(0, 11, 5900)},
+		},
+		{
+			name:    "errant transaction past the last primary term of its server",
+			gtids:   []Gtid{gtid(0, 11, 5819)},
+			history: []Gtid{gtid(0, 10, 5900), gtid(0, 11, 5818)},
+			want:    []Gtid{gtid(0, 11, 5819)},
+		},
+		{
+			name:    "transaction of a previous primary term",
+			gtids:   []Gtid{gtid(0, 11, 5818)},
+			history: []Gtid{gtid(0, 10, 5900), gtid(0, 11, 5818)},
+			want:    nil,
+		},
+		{
+			name:    "same server behind the primary but past its own record",
+			gtids:   []Gtid{gtid(0, 10, 9)},
+			history: []Gtid{gtid(0, 10, 8), gtid(0, 11, 20)},
+			want:    []Gtid{gtid(0, 10, 9)},
+		},
+		{
+			name:    "domain unknown to the history",
+			gtids:   []Gtid{gtid(0, 10, 3), gtid(1, 11, 2)},
+			history: []Gtid{gtid(0, 10, 3)},
+			want:    []Gtid{gtid(1, 11, 2)},
+		},
+		{
+			name:    "multiple domains with an errant one",
+			gtids:   []Gtid{gtid(0, 10, 100), gtid(1, 12, 50)},
+			history: []Gtid{gtid(0, 10, 120), gtid(1, 10, 60)},
+			want:    []Gtid{gtid(1, 12, 50)},
+		},
+		{
+			name:    "multiple domains in history",
+			gtids:   []Gtid{gtid(0, 10, 100), gtid(1, 12, 50)},
+			history: []Gtid{gtid(0, 10, 120), gtid(1, 12, 50), gtid(1, 10, 60)},
+			want:    nil,
+		},
+		{
+			name:    "empty history",
+			gtids:   []Gtid{gtid(0, 10, 3)},
+			history: nil,
+			want:    []Gtid{gtid(0, 10, 3)},
+		},
+		{
+			name:    "no GTIDs",
+			gtids:   nil,
+			history: []Gtid{gtid(0, 10, 3)},
+			want:    nil,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := GtidsAhead(tt.gtids, tt.reference)
+			got := GtidsOutsideHistory(tt.gtids, tt.history)
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("unexpected GTIDs ahead: got %v, want %v", got, tt.want)
+				t.Errorf("unexpected GTIDs outside history: got %v, want %v", got, tt.want)
 			}
 		})
 	}
