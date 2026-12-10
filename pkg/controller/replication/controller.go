@@ -365,7 +365,7 @@ func (r *ReplicationReconciler) ReconcileReplicationInPod(ctx context.Context, r
 		}
 	}
 
-	replicaOpts, err := r.getReplicaOpts(ctx, req, pod, podIndex, logger, reconcilePodOpts...)
+	replicaOpts, err := r.getReplicaOpts(ctx, req, pod, podIndex, client, logger, reconcilePodOpts...)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("error getting replica opts: %v", err)
 	}
@@ -438,8 +438,33 @@ func (r *ReplicationReconciler) replicaFollowsPrimary(ctx context.Context, req *
 	return host == r.primaryHost(req, primaryPodIndex)
 }
 
+type replicaDatadir interface {
+	GtidCurrentPos(ctx context.Context) (string, error)
+	HasUserTables(ctx context.Context) (bool, error)
+}
+
+var errEmptyReplicaDatadir = errors.New("refusing to configure replication on an empty datadir: it has no GTID position and no user tables")
+
+func ensureReplicaDatadirRestored(ctx context.Context, replica replicaDatadir) error {
+	gtidCurrentPos, err := replica.GtidCurrentPos(ctx)
+	if err != nil {
+		return fmt.Errorf("error getting gtid_current_pos: %v", err)
+	}
+	if gtidCurrentPos != "" {
+		return nil
+	}
+	hasUserTables, err := replica.HasUserTables(ctx)
+	if err != nil {
+		return fmt.Errorf("error checking user tables: %v", err)
+	}
+	if hasUserTables {
+		return nil
+	}
+	return errEmptyReplicaDatadir
+}
+
 func (r *ReplicationReconciler) getReplicaOpts(ctx context.Context, req *ReconcileRequest, pod string, index int,
-	logger logr.Logger, reconcilePodOpts ...ReconcilePodOpt) ([]ConfigureReplicaOpt, error) {
+	replica replicaDatadir, logger logr.Logger, reconcilePodOpts ...ReconcilePodOpt) ([]ConfigureReplicaOpt, error) {
 	opts := ReconcilePodOpts{}
 	for _, setOpt := range reconcilePodOpts {
 		setOpt(&opts)
@@ -447,6 +472,11 @@ func (r *ReplicationReconciler) getReplicaOpts(ctx context.Context, req *Reconci
 
 	if !opts.forceReplicaConfiguration {
 		return nil, nil
+	}
+	if req.mariadb.HasConfiguredReplication() {
+		if err := ensureReplicaDatadirRestored(ctx, replica); err != nil {
+			return nil, err
+		}
 	}
 
 	var gtid string
