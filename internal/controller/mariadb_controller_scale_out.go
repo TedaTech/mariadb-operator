@@ -11,8 +11,10 @@ import (
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
+	stsobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	mdbsnapshot "github.com/mariadb-operator/mariadb-operator/v26/pkg/volumesnapshot"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -275,7 +277,7 @@ func (r *MariaDBReconciler) setScaledOutAndCleanup(ctx context.Context, mariadb 
 			return ctrl.Result{}, fmt.Errorf("error getting VolumeSnapshot key: %v", err)
 		}
 
-		if err := r.ensureReplicationConfigured(ctx, fromIndex, mariadb, snapshotKey, logger); err != nil {
+		if err := r.ensureScaledOutReplicationConfigured(ctx, fromIndex, mariadb, snapshotKey, logger); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -306,6 +308,42 @@ func (r *MariaDBReconciler) setScaledOutAndCleanup(ctx context.Context, mariadb 
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *MariaDBReconciler) ensureScaledOutReplicationConfigured(ctx context.Context, fromIndex int, mariadb *mariadbv1alpha1.MariaDB,
+	snapshotKey *types.NamespacedName, logger logr.Logger) error {
+	_, err := r.forEachMariaDBPod(mariadb, fromIndex, func(podIndex int) (ctrl.Result, error) {
+		pod := stsobj.PodName(mariadb.ObjectMeta, podIndex)
+		isRestored, err := r.isRestoredByScaleOut(ctx, mariadb, podIndex, snapshotKey)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !isRestored {
+			logger.Info("Pod was never restored by the scale out. Leaving it to replica recovery", "pod", pod)
+			return ctrl.Result{}, nil
+		}
+		if err := r.ensureReplicationConfiguredInPod(ctx, pod, mariadb, snapshotKey, logger); err != nil {
+			return ctrl.Result{}, fmt.Errorf("error configuring Pod %s: %v", pod, err)
+		}
+		return ctrl.Result{}, nil
+	})
+	return err
+}
+
+func (r *MariaDBReconciler) isRestoredByScaleOut(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB, podIndex int,
+	snapshotKey *types.NamespacedName) (bool, error) {
+	if snapshotKey != nil {
+		var pvc corev1.PersistentVolumeClaim
+		if err := r.Get(ctx, mariadb.PVCKey(builder.StorageVolume, podIndex), &pvc); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		return pvc.Spec.DataSource != nil, nil
+	}
+	var job batchv1.Job
+	if err := r.Get(ctx, mariadb.PhysicalBackupInitJobKey(podIndex), &job); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return true, nil
 }
 
 func (r *MariaDBReconciler) cleanupPhysicalBackup(ctx context.Context, key types.NamespacedName) error {

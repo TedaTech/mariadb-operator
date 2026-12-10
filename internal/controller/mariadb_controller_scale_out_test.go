@@ -3,13 +3,17 @@ package controller
 import (
 	"testing"
 
+	"github.com/go-logr/logr"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -200,5 +204,99 @@ func TestPodAndPVCDeletionTakesReplicaRecovery(t *testing.T) {
 	}
 	if !shouldReconcileReplicaRecovery(mdb) {
 		t.Error("expected a deleted replica Pod and PVC to be left to replica recovery")
+	}
+}
+
+func scaleOutTestScheme(t *testing.T) *runtime.Scheme {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, batchv1.AddToScheme, mariadbv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return scheme
+}
+
+func TestScaleOutHandsUnrestoredPodToReplicaRecovery(t *testing.T) {
+	mdb := &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb-repl", Namespace: "default"},
+		Spec: mariadbv1alpha1.MariaDBSpec{
+			Replication: &mariadbv1alpha1.Replication{Enabled: true},
+			Replicas:    3,
+		},
+		Status: mariadbv1alpha1.MariaDBStatus{ScaleOutInitialIndex: ptr.To(2)},
+	}
+	condition.SetReplicationConfigured(&mdb.Status)
+	condition.SetScalingOut(&mdb.Status)
+	physicalBackupKey := mdb.PhysicalBackupScaleOutKey()
+	physicalBackup := &mariadbv1alpha1.PhysicalBackup{
+		ObjectMeta: metav1.ObjectMeta{Name: physicalBackupKey.Name, Namespace: physicalBackupKey.Namespace},
+		Spec: mariadbv1alpha1.PhysicalBackupSpec{
+			Storage: mariadbv1alpha1.PhysicalBackupStorage{S3: &mariadbv1alpha1.S3{Bucket: "backups"}},
+		},
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scaleOutTestScheme(t)).
+		WithObjects(mdb, physicalBackup).
+		WithStatusSubresource(mdb).
+		Build()
+	r := &MariaDBReconciler{Client: fakeClient}
+
+	for range 2 {
+		if err := r.Get(testCtx, client.ObjectKeyFromObject(mdb), mdb); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.setScaledOutAndCleanup(testCtx, mdb, logr.Discard()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	if err := r.Get(testCtx, client.ObjectKeyFromObject(mdb), mdb); err != nil {
+		t.Fatal(err)
+	}
+	if mdb.IsScalingOut() || mdb.Status.ScaleOutInitialIndex != nil {
+		t.Error("expected the scale out to finish without configuring the Pod it never restored")
+	}
+	if !shouldReconcileReplicaRecovery(mdb) {
+		t.Error("expected the Pod the scale out never restored to be left to replica recovery")
+	}
+	if err := r.Get(testCtx, physicalBackupKey, &mariadbv1alpha1.PhysicalBackup{}); !apierrors.IsNotFound(err) {
+		t.Errorf("expected the scale out PhysicalBackup to be cleaned up, got: %v", err)
+	}
+}
+
+func TestIsRestoredByScaleOut(t *testing.T) {
+	mdb := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: "mariadb-repl", Namespace: "default"}}
+	snapshotKey := &types.NamespacedName{Name: "mariadb-repl-pb-scaleout", Namespace: "default"}
+	initJobKey := mdb.PhysicalBackupInitJobKey(2)
+	pvcKey := mdb.PVCKey(builder.StorageVolume, 2)
+	initJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: initJobKey.Name, Namespace: initJobKey.Namespace}}
+	emptyPVC := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: pvcKey.Name, Namespace: pvcKey.Namespace}}
+	snapshotPVC := emptyPVC.DeepCopy()
+	snapshotPVC.Spec.DataSource = &corev1.TypedLocalObjectReference{Kind: "VolumeSnapshot", Name: snapshotKey.Name}
+
+	tests := []struct {
+		name        string
+		objects     []client.Object
+		snapshotKey *types.NamespacedName
+		want        bool
+	}{
+		{name: "init Job restored the Pod", objects: []client.Object{initJob, emptyPVC}, want: true},
+		{name: "no init Job ever ran for the Pod", objects: []client.Object{emptyPVC}, want: false},
+		{name: "PVC provisioned from the VolumeSnapshot", objects: []client.Object{snapshotPVC}, snapshotKey: snapshotKey, want: true},
+		{name: "PVC provisioned empty", objects: []client.Object{emptyPVC}, snapshotKey: snapshotKey, want: false},
+		{name: "no PVC", snapshotKey: snapshotKey, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &MariaDBReconciler{Client: fake.NewClientBuilder().WithScheme(scaleOutTestScheme(t)).WithObjects(tt.objects...).Build()}
+			got, err := r.isRestoredByScaleOut(testCtx, mdb, 2, tt.snapshotKey)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("isRestoredByScaleOut() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
