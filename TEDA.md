@@ -97,6 +97,7 @@ in CI until 2026-08-21 — see its section.
 | 26 | `fix(mariadb): stop the reconcile storm while a cluster is not ready` | not filed |
 | 27 | `fix(replication): refuse to rebuild a replica that is ahead of the primary` | not filed |
 | 28 | `fix(replication): boot every non-primary node read-only` — **needs the init image** | not filed |
+| 29 | `fix(sql): write SQL resources only to a writable current primary` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -564,6 +565,21 @@ container now renders `read_only=ON` for every Pod that is not
 primary as before. MariaDB has no `super_read_only`; since 10.11 `read_only`
 binds `SUPER` too. Only the init image changes; the Pod template does not, so
 nothing rolls.
+
+### 25 — SQL resources write to a demoted primary (commit 29)
+
+Found on 2026-12-09, after planned switchovers on `26.10.2-teda.7`: a `User`
+and two `Grant` reconciles landed on the demoted primaries of two clusters as
+local GTIDs the new primaries never received. One of those replicas then
+stopped on 1236 and was correctly refused a rebuild by commit 27. User, Grant
+and Database connected through the primary Service, which the switchover only
+repoints on the reconcile after it commits status, as root, which holds
+`READ ONLY ADMIN` and so ignores the `read_only` that commit 28 boots replicas
+with. They, their finalizers and root password changes now connect to the Pod
+in `status.currentPrimaryPodIndex`, and refuse to write while a switchover is
+in progress or while that Pod is `read_only`. A replication cluster in
+maintenance with `readOnly: true` therefore holds SQL resources back until it
+leaves maintenance.
 
 ## Evidence
 

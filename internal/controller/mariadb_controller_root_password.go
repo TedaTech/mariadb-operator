@@ -86,7 +86,7 @@ func (r *MariaDBReconciler) reconcileRootPasswordInMariaDB(ctx context.Context, 
 
 	rootPassLogger.Info("Root password changed. Updating.")
 
-	sqlClient, err := mariadbsql.NewClientWithMariaDB(
+	sqlClient, err := mariadbsql.NewPrimaryClientWithMariaDB(
 		ctx,
 		mariadb,
 		r.RefResolver,
