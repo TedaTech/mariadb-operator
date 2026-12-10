@@ -200,6 +200,8 @@ A replica is considered to be lagging behind the primary when the `Seconds_Behin
 - During a [primary failover](#primary-failover) managed by the operator, lagged replicas will not be considered as candidates to be promoted as the new primary. MaxScale failover will not consider lagged replicas either.
 - During [updates](#updates), lagged replicas will block the update operation, as each of the replicas must pass the readiness probe before proceeding to the update of the next one.
 
+`Seconds_Behind_Master` only measures how far the SQL thread is behind the events the IO thread received. A replica whose IO thread runs but receives nothing, for instance because the primary's binary log is torn at the position the replica reads from, reports `Seconds_Behind_Master: 0` and no error while it falls further and further behind. The operator therefore also compares each replica's `gtid_current_pos` with the primary's `gtid_binlog_pos`, per replication domain. A replica is considered stalled when both threads run without error, `Seconds_Behind_Master` is `0`, it has applied everything it received, its `gtid_io_pos` and `gtid_current_pos` did not change since the previous observation, and the primary's binary log is ahead of it. A replica that is busy applying, with transactions received but not yet applied, is never stalled. A stalled replica gets `stalledSince` and `stalledMessage` in its `status.replication.replicas` entry, with its gap such as `97843 transactions behind in domain 0 (0-10-15117498 of 0-10-15215341)`, and the operator emits a `ReplicaStalled` warning event. A stalled replica is not used as a `PhysicalBackup` source, and is rebuilt by [replica recovery](#replica-recovery).
+
 ## Backing up and restoring
 
 In order to back up and restore a replication cluster, all the concepts and procedures described in the [physical backup](./physical_backup.md) documentation apply. 
@@ -253,12 +255,13 @@ mariadb-repl   False   Switching primary to 'mariadb-repl-1'   mariadb-repl-0   
 ```
 
 The steps involved in the switchover operation are:
-1. Lock the current primary using `FLUSH TABLES WITH READ LOCK` to ensure no new transactions are being processed.
-2. Set the `read_only` system variable on the current primary to prevent any write operations.
-3. Wait until all the replicas are in sync with the current primary. The timeout for this step can be configured via the `spec.replication.replica.syncTimeout` option. If the timeout is reached, the switchover operation will be retried from the beginning.
-4. Promote the selected replica to be the new primary.
-5. Connect replicas to the new primary.
-6. Change the current primary to be a replica of the new primary. Before releasing its lock, the operator sets `read_only` again and kills every client connection on it, sparing replication and server threads, so that no write that was waiting for the lock commits on the demoted primary. Writes from users with the `READ ONLY ADMIN` privilege, such as root, ignore `read_only` and would otherwise create errant GTIDs on it.
+1. Check, without locking the primary, that every replica following it reaches the primary's `gtid_binlog_pos` within `spec.replication.replica.syncTimeout`. A replica that is in sync passes straight away. When a replica is unreachable or does not catch up in time, the switchover is refused before the primary is touched: the operator emits a `SwitchoverBlocked` warning event with each replica's GTID gap, sets the gap in the `PrimarySwitched` condition, and retries every 30 seconds. The primary stays writable meanwhile.
+2. Lock the current primary using `FLUSH TABLES WITH READ LOCK` to ensure no new transactions are being processed.
+3. Set the `read_only` system variable on the current primary to prevent any write operations.
+4. Wait until all the replicas are in sync with the current primary. The timeout for this step can be configured via the `spec.replication.replica.syncTimeout` option. If the timeout is reached, the operator unlocks the primary and disables `read_only` on it straight away, emitting a `PrimaryUnlocked` warning event, and the switchover operation is retried from the beginning, starting with the check in step 1.
+5. Promote the selected replica to be the new primary.
+6. Connect replicas to the new primary.
+7. Change the current primary to be a replica of the new primary. Before releasing its lock, the operator sets `read_only` again and kills every client connection on it, sparing replication and server threads, so that no write that was waiting for the lock commits on the demoted primary. Writes from users with the `READ ONLY ADMIN` privilege, such as root, ignore `read_only` and would otherwise create errant GTIDs on it.
 
 If the switchover operation is stuck waiting for replicas to be in sync, you can check the `MariaDB` status to identify which replicas are causing the issue. Furthermore, if still in this step, you can cancel the switchover operation by setting back the `spec.replication.primary.podIndex` field back to the previous primary index.
 
@@ -325,6 +328,8 @@ The steps involved in updating a replication cluster are:
 1. Update each replica one by one, waiting for each replica to be ready before proceeding to the next one (see [readiness probe](#readiness-probe) section).
 2. Once all replicas are up to date and synced, perform a [primary switchover](#primary-switchover) to promote one of the replicas as the new primary. If `MariaDB` CR has a `MaxScale` configured using the `spec.maxScaleRef` field, the operator will trigger the [primary switchover in MaxScale](./maxscale.md#primary-server-switchover) instead.
 3. Update the previous primary, now running as a replica.
+
+Before triggering the switchover of step 2, the operator runs the same replica sync check as the switchover itself. While a replica can not catch up with the primary within `syncTimeout`, the update waits, emits a `SwitchoverBlocked` warning event and retries every 30 seconds, and the primary keeps serving writes. A [stalled](#lagged-replicas) replica is rebuilt by [replica recovery](#replica-recovery) even while the update waits, after which the update continues.
 
 ## Scaling out
 
@@ -495,6 +500,8 @@ spec:
 ```
 
 The `errorDurationThreshold` option defines the duration after which, a replica reporting an unknown error code will be considered for recovery. This is useful to avoid recovering replicas due to transient issues. It defaults to `5m`.
+
+A [stalled](#lagged-replicas) replica, whose IO thread runs without error but receives none of the transactions the primary's binary log holds beyond its position, is recovered once it has been stalled for longer than `errorDurationThreshold`, measured from its `stalledSince`. Such a replica reports no error code at all. The safety checks below apply to it as to any other replica.
 
 We will be simulating a `1236` error in a replica to demonstrate how the recovery process works:
 
