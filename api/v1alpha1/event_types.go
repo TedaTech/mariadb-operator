@@ -11,6 +11,8 @@ const (
 	ReasonReplicationReplicaSync = "ReplicaSync"
 	// ReasonReplicationReplicaSyncErr indicates that an error has happened while replicas were being synced with primary.
 	ReasonReplicationReplicaSyncErr = "ReplicaSyncErr"
+	// ReasonReplicationReplicaStalled indicates that a replica is behind the primary and receives no new transactions.
+	ReasonReplicationReplicaStalled = "ReplicaStalled"
 	// ReasonReplicationPrimaryNewSync indicates that the new primary is being synced.
 	ReasonReplicationPrimaryNewSync = "PrimaryNewSync"
 	// ReasonReplicationPrimaryNewSync indicates that an error has happened while the new primary was being synced.

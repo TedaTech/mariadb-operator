@@ -6859,6 +6859,17 @@ spec:
                           description: SlaveSQLRunning indicates whether the slave
                             SQL thread is running.
                           type: boolean
+                        stalledMessage:
+                          description: StalledMessage describes the GTID gap of a
+                            stalled replica.
+                          type: string
+                        stalledSince:
+                          description: |-
+                            StalledSince is when the replica was first observed stalled: behind the primary's gtid_binlog_pos, with every
+                            transaction it received applied, and nothing new received since the previous observation, while both
+                            replication threads run without error.
+                          format: date-time
+                          type: string
                         usingGtid:
                           description: UsingGtid is the GTID position mode (Slave_Pos
                             or Current_Pos)

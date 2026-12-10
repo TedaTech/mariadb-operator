@@ -416,3 +416,120 @@ func TestGtidsOutsideHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestGtidGapFrom(t *testing.T) {
+	gtid := func(domain, server uint32, sequence uint64) Gtid {
+		return Gtid{DomainID: domain, ServerID: server, SequenceID: sequence}
+	}
+	tests := []struct {
+		name         string
+		primary      []Gtid
+		replica      []Gtid
+		wantBehind   map[uint32]uint64
+		wantErrant   []Gtid
+		wantInSync   bool
+		transactions uint64
+	}{
+		{
+			name:       "equal",
+			primary:    []Gtid{gtid(0, 10, 15117498)},
+			replica:    []Gtid{gtid(0, 10, 15117498)},
+			wantInSync: true,
+		},
+		{
+			name:         "behind",
+			primary:      []Gtid{gtid(0, 10, 15215341)},
+			replica:      []Gtid{gtid(0, 10, 15117498)},
+			wantBehind:   map[uint32]uint64{0: 97843},
+			transactions: 97843,
+		},
+		{
+			name:         "behind a primary that took over the domain",
+			primary:      []Gtid{gtid(0, 11, 120)},
+			replica:      []Gtid{gtid(0, 10, 100)},
+			wantBehind:   map[uint32]uint64{0: 20},
+			transactions: 20,
+		},
+		{
+			name:         "multi-domain, one domain behind and one missing",
+			primary:      []Gtid{gtid(0, 10, 50), gtid(1, 20, 7), gtid(2, 30, 3)},
+			replica:      []Gtid{gtid(0, 10, 50), gtid(1, 20, 4)},
+			wantBehind:   map[uint32]uint64{1: 3, 2: 3},
+			transactions: 6,
+		},
+		{
+			name:       "errant: ahead of the primary in a domain",
+			primary:    []Gtid{gtid(0, 10, 50)},
+			replica:    []Gtid{gtid(0, 11, 51)},
+			wantErrant: []Gtid{gtid(0, 11, 51)},
+		},
+		{
+			name:       "errant: a domain the primary never wrote",
+			primary:    []Gtid{gtid(0, 10, 50)},
+			replica:    []Gtid{gtid(0, 10, 50), gtid(5, 11, 2)},
+			wantErrant: []Gtid{gtid(5, 11, 2)},
+		},
+		{
+			name:         "behind in one domain and errant in another",
+			primary:      []Gtid{gtid(0, 10, 50), gtid(1, 20, 9)},
+			replica:      []Gtid{gtid(0, 10, 40), gtid(1, 21, 10)},
+			wantBehind:   map[uint32]uint64{0: 10},
+			wantErrant:   []Gtid{gtid(1, 21, 10)},
+			transactions: 10,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gap := GtidGapFrom(tt.primary, tt.replica)
+			if len(tt.wantBehind) == 0 {
+				if len(gap.Behind) != 0 {
+					t.Errorf("unexpected behind: got %v, want none", gap.Behind)
+				}
+			} else if !reflect.DeepEqual(gap.Behind, tt.wantBehind) {
+				t.Errorf("unexpected behind: got %v, want %v", gap.Behind, tt.wantBehind)
+			}
+			if !reflect.DeepEqual(gap.Errant, tt.wantErrant) {
+				t.Errorf("unexpected errant: got %v, want %v", gap.Errant, tt.wantErrant)
+			}
+			if got := gap.InSync(); got != tt.wantInSync {
+				t.Errorf("unexpected InSync: got %v, want %v", got, tt.wantInSync)
+			}
+			if got := gap.BehindTransactions(); got != tt.transactions {
+				t.Errorf("unexpected behind transactions: got %d, want %d", got, tt.transactions)
+			}
+		})
+	}
+}
+
+func TestParseGtidGap(t *testing.T) {
+	gap, err := ParseGtidGap("0-10-15215341,1-20-7", "0-10-15117498,1-20-7")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := map[uint32]uint64{0: 97843}; !reflect.DeepEqual(gap.Behind, want) {
+		t.Errorf("unexpected behind: got %v, want %v", gap.Behind, want)
+	}
+	if want := "97843 transactions behind in domain 0 (0-10-15117498 of 0-10-15215341)"; gap.String() != want {
+		t.Errorf("unexpected description: got %q, want %q", gap.String(), want)
+	}
+
+	gap, err = ParseGtidGap("0-10-5", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := map[uint32]uint64{0: 5}; !reflect.DeepEqual(gap.Behind, want) {
+		t.Errorf("an empty replica position must be behind every primary domain: got %v, want %v", gap.Behind, want)
+	}
+
+	gap, err = ParseGtidGap("", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !gap.InSync() {
+		t.Errorf("two empty positions must be in sync, got %v", gap)
+	}
+
+	if _, err := ParseGtidGap("nonsense", "0-10-5"); err == nil {
+		t.Error("expected an error parsing an invalid primary position")
+	}
+}

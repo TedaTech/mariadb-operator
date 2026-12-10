@@ -15,6 +15,7 @@ import (
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	stspkg "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -226,6 +227,9 @@ func (r *MariaDBReconciler) getReplicaStatus(ctx context.Context,
 	clientSet := sql.NewClientSet(mdb, r.RefResolver)
 	defer clientSet.Close()
 
+	// Read before the replicas, so that a replica read afterwards had more time to receive what the primary wrote.
+	primaryGtidBinlogPos := readPrimaryGtidBinlogPos(ctx, mdb, clientSet, logger)
+
 	var replicaStatus map[string]mariadbv1alpha1.ReplicaStatus
 	for i := 0; i < int(mdb.Spec.Replicas); i++ {
 		if !shouldReconcileReplicaStatusForPod(mdb, i) {
@@ -265,8 +269,14 @@ func (r *MariaDBReconciler) getReplicaStatus(ctx context.Context,
 			continue
 		}
 
-		mergedReplicaStatus := mergeReplicaStatus(currentReplicaStatus, newReplicaStatus)
+		replicaPrimaryGtidBinlogPos := primaryGtidBinlogPos
+		if mdb.IsMultiClusterPrimaryReplica(i) {
+			replicaPrimaryGtidBinlogPos = ""
+		}
+		mergedReplicaStatus := mergeReplicaStatus(currentReplicaStatus, newReplicaStatus, replicaPrimaryGtidBinlogPos,
+			logger.WithValues("pod", pod))
 		if mergedReplicaStatus != nil {
+			r.recordReplicaStall(mdb, pod, currentReplicaStatus, mergedReplicaStatus)
 			if replicaStatus == nil {
 				replicaStatus = make(map[string]mariadbv1alpha1.ReplicaStatus)
 			}
@@ -331,31 +341,59 @@ func (r *MariaDBReconciler) setUpdatedCondition(ctx context.Context, mdb *mariad
 	return nil
 }
 
-func mergeReplicaStatus(current *mariadbv1alpha1.ReplicaStatus,
-	new *mariadbv1alpha1.ReplicaStatusVars) *mariadbv1alpha1.ReplicaStatus {
+func mergeReplicaStatus(current *mariadbv1alpha1.ReplicaStatus, new *mariadbv1alpha1.ReplicaStatusVars,
+	primaryGtidBinlogPos string, logger logr.Logger) *mariadbv1alpha1.ReplicaStatus {
 	if new == nil {
 		return current
 	}
 	now := metav1.Now()
-	// First report — initialize new status
-	if current == nil {
-		return &mariadbv1alpha1.ReplicaStatus{
-			ReplicaStatusVars:       *new,
-			LastErrorTransitionTime: now,
-		}
-	}
-	// No error state change
-	if current.EqualErrors(new) {
-		return &mariadbv1alpha1.ReplicaStatus{
-			ReplicaStatusVars:       *new,
-			LastErrorTransitionTime: current.LastErrorTransitionTime,
-		}
-	}
-	// Transition: healthy <-> error or changed error type
-	return &mariadbv1alpha1.ReplicaStatus{
+	merged := &mariadbv1alpha1.ReplicaStatus{
 		ReplicaStatusVars:       *new,
 		LastErrorTransitionTime: now,
 	}
+	// No error state change
+	if current != nil && current.EqualErrors(new) {
+		merged.LastErrorTransitionTime = current.LastErrorTransitionTime
+	}
+
+	stalledSince, stalledMessage, err := replication.ObserveReplicaStall(current, *new, primaryGtidBinlogPos, now)
+	if err != nil {
+		logger.Info("error checking whether the replica is stalled", "err", err)
+		return merged
+	}
+	if stalledSince != nil {
+		merged.StalledSince = stalledSince
+		merged.StalledMessage = &stalledMessage
+	}
+	return merged
+}
+
+func readPrimaryGtidBinlogPos(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, clientSet *sql.ClientSet,
+	logger logr.Logger) string {
+	if !mdb.IsReplicationEnabled() || mdb.Status.CurrentPrimaryPodIndex == nil {
+		return ""
+	}
+	client, err := clientSet.ClientForIndex(ctx, *mdb.Status.CurrentPrimaryPodIndex)
+	if err != nil {
+		logger.Info("error getting primary client to read gtid_binlog_pos", "err", err)
+		return ""
+	}
+	pos, err := client.GtidBinlogPos(ctx)
+	if err != nil {
+		logger.Info("error reading primary gtid_binlog_pos", "err", err)
+		return ""
+	}
+	return pos
+}
+
+func (r *MariaDBReconciler) recordReplicaStall(mdb *mariadbv1alpha1.MariaDB, pod string, previous,
+	current *mariadbv1alpha1.ReplicaStatus) {
+	if current.StalledSince == nil || (previous != nil && previous.StalledSince != nil) {
+		return
+	}
+	r.Recorder.Eventf(mdb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationReplicaStalled,
+		mariadbv1alpha1.ReasonReplicationReplicaStalled, "Replica '%s' stalled: %s. It is rebuilt by replica recovery once "+
+			"the stall lasts longer than errorDurationThreshold", pod, ptr.Deref(current.StalledMessage, ""))
 }
 
 func podIndexForServer(serverName string, mxs *mariadbv1alpha1.MaxScale, mdb *mariadbv1alpha1.MariaDB) (*int, error) {
