@@ -44,7 +44,7 @@ func (r *MariaDBReconciler) reconcileScaleOut(ctx context.Context, mariadb *mari
 		}
 		return ctrl.Result{}, nil
 	}
-	fromIndex := ptr.Deref(mariadb.Status.ScaleOutInitialIndex, int(sts.Status.Replicas))
+	fromIndex := ptr.Deref(mariadb.Status.ScaleOutInitialIndex, int(ptr.Deref(sts.Spec.Replicas, 0)))
 	logger = logger.WithValues("from-index", fromIndex)
 
 	if !mariadb.IsScalingOut() || mariadb.ScalingOutError() != nil {
@@ -97,7 +97,8 @@ func (r *MariaDBReconciler) reconcileScaleOut(ctx context.Context, mariadb *mari
 }
 
 func (r *MariaDBReconciler) isScalingOut(mdb *mariadbv1alpha1.MariaDB, sts *appsv1.StatefulSet) (bool, error) {
-	if !mdb.IsReplicationEnabled() || !mdb.HasConfiguredReplication() || sts.Status.Replicas == 0 {
+	stsReplicas := ptr.Deref(sts.Spec.Replicas, 0)
+	if !mdb.IsReplicationEnabled() || !mdb.HasConfiguredReplication() || stsReplicas == 0 {
 		return false, nil
 	}
 	if mdb.IsSwitchingPrimary() || mdb.IsReplicationSwitchoverRequired() || mdb.IsInitializing() || mdb.IsRecoveringReplicas() ||
@@ -105,7 +106,7 @@ func (r *MariaDBReconciler) isScalingOut(mdb *mariadbv1alpha1.MariaDB, sts *apps
 		return false, nil
 	}
 	// user is able to rollback scale out operation at any point by matching the number of existing replicas
-	if sts.Status.Replicas == mdb.Spec.Replicas {
+	if stsReplicas == mdb.Spec.Replicas {
 		return false, nil
 	}
 	// ongoing scale out process
@@ -113,8 +114,9 @@ func (r *MariaDBReconciler) isScalingOut(mdb *mariadbv1alpha1.MariaDB, sts *apps
 		return true, nil
 	}
 	// initial condition for starting scale out process, all replicas should be ready
-	return sts.Status.Replicas == sts.Status.ReadyReplicas &&
-		sts.Status.Replicas < mdb.Spec.Replicas, nil
+	return sts.Status.Replicas == stsReplicas &&
+		sts.Status.ReadyReplicas == stsReplicas &&
+		stsReplicas < mdb.Spec.Replicas, nil
 }
 
 func (r *MariaDBReconciler) reconcileScaleOutError(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB, fromIndex int,

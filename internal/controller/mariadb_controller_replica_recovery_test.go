@@ -232,6 +232,12 @@ var _ = Describe("MariaDB Replica Recovery", Ordered, func() {
 					meta.IsStatusConditionTrue(mdb.Status.Conditions, mariadbv1alpha1.ConditionTypeReplicaRecovered) &&
 					mdb.Status.Replicas == int32(3)
 			}, testHighTimeout, testInterval).Should(BeTrue())
+
+			By("Expecting the deleted replica not to have been taken for a scale out")
+			Expect(meta.FindStatusCondition(mdb.Status.Conditions, mariadbv1alpha1.ConditionTypeScaledOut)).To(BeNil())
+			Expect(apierrors.IsNotFound(
+				k8sClient.Get(testCtx, mdb.PhysicalBackupScaleOutKey(), &mariadbv1alpha1.PhysicalBackup{}),
+			)).To(BeTrue())
 		},
 		Entry(
 			"from physical backup",
