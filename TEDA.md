@@ -98,6 +98,7 @@ in CI until 2026-08-21 — see its section.
 | 27 | `fix(replication): refuse to rebuild a replica that is ahead of the primary` | not filed |
 | 28 | `fix(replication): boot every non-primary node read-only` — **needs the init image** | not filed |
 | 29 | `fix(sql): write SQL resources only to a writable current primary` | not filed |
+| 30 | `fix(physicalbackup): never take a backup from an unhealthy replica` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -580,6 +581,19 @@ in `status.currentPrimaryPodIndex`, and refuse to write while a switchover is
 in progress or while that Pod is `read_only`. A replication cluster in
 maintenance with `readOnly: true` therefore holds SQL resources back until it
 leaves maintenance.
+
+### 26 — replica recovery can clone a broken replica (commit 30)
+
+Found on 2026-12-10: a replica restarting on 1236 kept a Ready Pod, and the
+replica recovery PhysicalBackup (`PreferReplica`) only required five seconds of
+zero error codes, which an IO thread reconnecting in a loop reports between
+attempts. Such a replica would be cloned into the replica being rebuilt. A
+replica is now a backup source only when it is not being recovered, neither
+`SHOW REPLICA STATUS` nor the MariaDB status records an IO or SQL error, both
+threads run, the lag is within `maxLagSeconds`, and its `gtid_current_pos` and
+`gtid_io_pos` lie inside the primary's GTID history (commit 27's check). With
+`PreferReplica` the backup falls back to the primary when no replica qualifies;
+with `Replica` it waits.
 
 ## Evidence
 

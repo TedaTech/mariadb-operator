@@ -15,6 +15,7 @@ import (
 	condition "github.com/mariadb-operator/mariadb-operator/v26/pkg/condition"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/pvc"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/rbac"
+	replicationctrl "github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/discovery"
 	mariadbpod "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/refresolver"
@@ -269,8 +270,8 @@ func (r *PhysicalBackupReconciler) replicaTarget(ctx context.Context, mariadb *m
 			continue
 		}
 		if mariadb.IsReplicationEnabled() {
-			if err := r.ensureReplicationReady(ctx, *podIndex, mariadb, logger); err != nil {
-				logger.V(1).Info("Replication not ready in replica, skipping replica target...", "err", err)
+			if err := r.ensureReplicaBackupSource(ctx, *podIndex, p.Name, mariadb, logger); err != nil {
+				logger.Info("Replica not usable as PhysicalBackup source, skipping replica target...", "err", err)
 				continue
 			}
 		}
@@ -283,11 +284,31 @@ func (r *PhysicalBackupReconciler) replicaTarget(ctx context.Context, mariadb *m
 	return nil, errPhysicalBackupNoTargetPodsAvailable
 }
 
-func (r *PhysicalBackupReconciler) ensureReplicationReady(ctx context.Context, podIndex int, mariadb *mariadbv1alpha1.MariaDB,
-	logger logr.Logger) error {
+func (r *PhysicalBackupReconciler) ensureReplicaBackupSource(ctx context.Context, podIndex int, podName string,
+	mariadb *mariadbv1alpha1.MariaDB, logger logr.Logger) error {
+	observed, err := r.waitForReplicationStreamReady(ctx, podIndex, mariadb, logger)
+	if err != nil {
+		return err
+	}
+	primaryGtidHistory, err := readPrimaryGtidHistory(ctx, mariadb, r.RefResolver)
+	if err != nil {
+		return fmt.Errorf("error reading primary GTID history: %v", err)
+	}
+	blocker, err := replicationctrl.BackupSourceBlocker(mariadb, podName, *observed, primaryGtidHistory)
+	if err != nil {
+		return fmt.Errorf("error comparing replica with the primary: %v", err)
+	}
+	if blocker != "" {
+		return errors.New(blocker)
+	}
+	return nil
+}
+
+func (r *PhysicalBackupReconciler) waitForReplicationStreamReady(ctx context.Context, podIndex int, mariadb *mariadbv1alpha1.MariaDB,
+	logger logr.Logger) (*mariadbv1alpha1.ReplicaStatusVars, error) {
 	client, err := sql.NewInternalClientWithPodIndex(ctx, mariadb, r.RefResolver, podIndex)
 	if err != nil {
-		return fmt.Errorf("error getting SQL client: %v", err)
+		return nil, fmt.Errorf("error getting SQL client: %v", err)
 	}
 	defer client.Close()
 
@@ -300,20 +321,22 @@ func (r *PhysicalBackupReconciler) ensureReplicationReady(ctx context.Context, p
 		// Replica should consistently report ready status for 5s to be considered as target.
 		readyStartTime time.Time
 		readyThreshold = 5 * time.Second
+		observed       *mariadbv1alpha1.ReplicaStatusVars
 	)
-	return wait.PollUntilSuccessOrContextCancel(pollCtx, logger, func(ctx context.Context) error {
-		isReady, err := isReplicationReady(ctx, client, logger)
+	err = wait.PollUntilSuccessOrContextCancel(pollCtx, logger, func(ctx context.Context) error {
+		status, err := client.ReplicaStatus(ctx, logger)
 		if err != nil {
 			readyStartTime = time.Time{}
-			return fmt.Errorf("error getting replication readiness: %w", err)
+			return fmt.Errorf("error getting replica status: %w", err)
 		}
-		if !isReady {
+		if blocker := replicationctrl.ReplicationStreamBlocker(mariadb, *status); blocker != "" {
 			readyStartTime = time.Time{}
-			return errors.New("replica reported not ready replication status")
+			return errors.New(blocker)
 		}
 		if readyStartTime.IsZero() {
 			readyStartTime = time.Now()
 		}
+		observed = status
 
 		if time.Since(readyStartTime) >= readyThreshold {
 			logger.V(1).Info("Replica reached readiness threshold")
@@ -321,6 +344,10 @@ func (r *PhysicalBackupReconciler) ensureReplicationReady(ctx context.Context, p
 		}
 		return errors.New("replication not ready")
 	})
+	if err != nil {
+		return nil, err
+	}
+	return observed, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -452,13 +479,4 @@ func sortPods(pods []corev1.Pod) {
 	sort.Slice(pods, func(i, j int) bool {
 		return pods[i].Name < pods[j].Name
 	})
-}
-
-func isReplicationReady(ctx context.Context, client *sql.Client, logger logr.Logger) (bool, error) {
-	replStatus, err := client.ReplicaStatus(ctx, logger)
-	if err != nil {
-		return false, fmt.Errorf("error getting replica status: %v", err)
-	}
-	return replStatus.LastIOErrno != nil && *replStatus.LastIOErrno == 0 &&
-		replStatus.LastSQLErrno != nil && *replStatus.LastSQLErrno == 0, nil
 }

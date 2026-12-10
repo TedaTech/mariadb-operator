@@ -17,6 +17,7 @@ import (
 	replicationctrl "github.com/mariadb-operator/mariadb-operator/v26/pkg/controller/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
 	podobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/pod"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/refresolver"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	stsobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/wait"
@@ -152,7 +153,7 @@ func (r *MariaDBReconciler) replicaRecoveryBlockers(ctx context.Context, mariadb
 		return nil
 	}
 
-	primaryGtidHistory, err := r.primaryGtidHistory(ctx, mariadb)
+	primaryGtidHistory, err := readPrimaryGtidHistory(ctx, mariadb, r.RefResolver)
 	if err != nil {
 		return []string{fmt.Sprintf("unable to compare replicas %v with the primary: %v", unverified, err)}
 	}
@@ -170,11 +171,11 @@ func (r *MariaDBReconciler) replicaRecoveryBlockers(ctx context.Context, mariadb
 	return blockers
 }
 
-func (r *MariaDBReconciler) primaryGtidHistory(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (string, error) {
+func readPrimaryGtidHistory(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB, refResolver *refresolver.RefResolver) (string, error) {
 	if mariadb.Status.CurrentPrimaryPodIndex == nil {
 		return "", errors.New("'status.currentPrimaryPodIndex' must be set")
 	}
-	client, err := sql.NewInternalClientWithPodIndex(ctx, mariadb, r.RefResolver, *mariadb.Status.CurrentPrimaryPodIndex,
+	client, err := sql.NewInternalClientWithPodIndex(ctx, mariadb, refResolver, *mariadb.Status.CurrentPrimaryPodIndex,
 		sql.WithTimeout(5*time.Second))
 	if err != nil {
 		return "", fmt.Errorf("error getting primary SQL client: %v", err)

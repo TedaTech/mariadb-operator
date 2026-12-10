@@ -548,7 +548,7 @@ mariadb-repl   True    Running   mariadb-repl-1   ReplicasFirstPrimaryLast   3d6
 ```
 
 > [!WARNING]  
-> Considering that we set `mariaDbRef.waitForIt=false` and `target=PreferReplica` in the `PhysicalBackup` template, it is important to note that, if there are no ready replicas available at the time of the replica recovery operation, the operator will take the backup from the primary instead. Please refer to the [physical backup documentation](../backup-and-restore/physical_backup.md) for configuring this behaviour.
+> Considering that we set `mariaDbRef.waitForIt=false` and `target=PreferReplica` in the `PhysicalBackup` template, it is important to note that, if there are no ready replicas available at the time of the replica recovery operation, the operator will take the backup from the primary instead. Replicas with replication errors, lag, a recovery in progress or transactions outside the primary's GTID history are not considered ready for this purpose. Please refer to the [physical backup documentation](../backup-and-restore/physical_backup.md) for configuring this behaviour.
 {% endhint %}
 
 > [!TIP]

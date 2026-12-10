@@ -235,6 +235,8 @@ The following target policies are available:
 - `Replica`: The backup will be taken in a ready replica. If no ready replicas are available, the backup will not be scheduled.
 - `PreferReplica`: The backup will be taken in a ready replica if available, otherwise it will be taken in the primary `Pod`.
 
+With replication, a replica is only used as backup source when its `Pod` is ready, it is not being recovered, neither its IO nor its SQL thread reports an error, in `SHOW REPLICA STATUS` or in the `MariaDB` status, both threads are running, it lags no more than `spec.replication.replica.maxLagSeconds` behind the primary, and it holds no transaction outside the primary's GTID history. A replica that keeps restarting on an error, such as `1236`, may report a ready `Pod` but is never cloned into other replicas.
+
 When using the `PreferReplica` target policy, you may be willing to schedule the backups even if the `MariaDB` resource is not ready. In this case, you can set `mariaDbRef.waitForIt=false` to allow scheduling the backup even if no replicas are available.
 
 ## Restoration
