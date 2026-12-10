@@ -99,6 +99,10 @@ in CI until 2026-08-21 — see its section.
 | 28 | `fix(replication): boot every non-primary node read-only` — **needs the init image** | not filed |
 | 29 | `fix(sql): write SQL resources only to a writable current primary` | not filed |
 | 30 | `fix(physicalbackup): never take a backup from an unhealthy replica` | not filed |
+| 31 | `fix(replication): never mistake a deleted replica Pod for a scale out` | trigger introduced by upstream [PR #1997](https://github.com/mariadb-operator/mariadb-operator/pull/1997); closest issue [#1880](https://github.com/mariadb-operator/mariadb-operator/issues/1880) |
+| 32 | `fix(replication): never boot a replica on an empty datadir` — **needs the init image** | not filed |
+| 33 | `fix(replication): refuse to force-configure a replica with an empty datadir` | not filed |
+| 34 | `fix(replication): hand a Pod the scale out never restored to replica recovery` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -594,6 +598,35 @@ threads run, the lag is within `maxLagSeconds`, and its `gtid_current_pos` and
 `gtid_io_pos` lie inside the primary's GTID history (commit 27's check). With
 `PreferReplica` the backup falls back to the primary when no replica qualifies;
 with `Replica` it waits.
+
+### 27 — a rebuilt replica is taken for a scale out and boots empty (commits 31–34)
+
+Found on 2026-12-10 on `26.10.2-teda.9`: deleting replica `-2`'s PVC and then
+its Pod, on a 3-replica cluster with `podManagementPolicy: Parallel` and S3
+PhysicalBackups, briefly dropped the StatefulSet's `status.replicas` to 2.
+`isScalingOut` compared that with `spec.replicas` and started a scale out from
+index 2, which took a `pb-scaleout` backup. One reconcile later the status
+caught up, which reads as a rollback, so the PVC and `pb-init` phases never ran.
+`-2` booted on an empty datadir, because its init container only waits when
+`replicaToRecover` names it, went Ready and joined the Service. Forced
+replication configuration failed only because the agent's
+`mariadb-operator.info` restore marker was missing; with a VolumeSnapshot it
+would have trusted the snapshot's GTID and configured the empty replica as
+healthy. `ScaledOut=False` then stayed stuck, and blocked replica recovery for
+good.
+
+Commit 31 starts, indexes and rolls back a scale out from the StatefulSet's
+`spec.replicas`, never its status. Commit 32 makes a replica's init container
+exit with a dedicated termination message on an empty datadir, when the
+cluster can restore it (`replica.bootstrapFrom` and `replica.recovery.enabled`
+on a configured cluster); replica recovery reads it from the Pod status and
+restores the replica, which therefore never runs empty. Commit 33 refuses to
+force a replication position on a replica with an empty `gtid_current_pos` and
+no user tables, in both the agent and the VolumeSnapshot branch, since the
+VolumeSnapshot path writes no restore marker. Commit 34 ends a scale out
+without configuring a Pod it never restored, one without a `pb-init` Job or a
+PVC provisioned from the VolumeSnapshot, and leaves it to replica recovery;
+this is what releases a cluster already stuck in `ScaledOut=False`.
 
 ## Evidence
 
