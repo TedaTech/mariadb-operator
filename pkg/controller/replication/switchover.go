@@ -27,6 +27,7 @@ import (
 var (
 	outgoingPrimaryBinlogRotateTimeout  = 10 * time.Second
 	outgoingPrimaryBinlogArchiveTimeout = 30 * time.Second
+	outgoingPrimaryKillTimeout          = 10 * time.Second
 )
 
 type switchoverPhase struct {
@@ -501,6 +502,10 @@ func (r *ReplicationReconciler) changePrimaryToReplica(ctx context.Context, req 
 		return fmt.Errorf("error getting replica options: %v", err)
 	}
 
+	if err := fenceOutgoingPrimary(ctx, currentPrimaryClient, logger); err != nil {
+		return err
+	}
+
 	logger.Info("Unlocking primary")
 	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeNormal, mariadbv1alpha1.ReasonReplicationPrimaryLock,
 		mariadbv1alpha1.ReasonReplicationPrimaryLock, "Unlocking primary")
@@ -558,6 +563,22 @@ func (r *ReplicationReconciler) configureReplicaOpts(ctx context.Context, req *R
 		replicaOpts = append(replicaOpts, WithResetGtidSlavePos())
 	}
 	return replicaOpts, nil
+}
+
+func fenceOutgoingPrimary(ctx context.Context, primaryClient *sql.Client, logger logr.Logger) error {
+	logger.Info("Enabling readonly mode in primary")
+	if err := primaryClient.EnableReadOnly(ctx); err != nil {
+		return fmt.Errorf("error enabling readonly mode in primary: %v", err)
+	}
+
+	killCtx, cancel := context.WithTimeout(ctx, outgoingPrimaryKillTimeout)
+	defer cancel()
+
+	logger.Info("Killing client connections in primary")
+	if err := primaryClient.KillClientConnections(killCtx); err != nil {
+		return fmt.Errorf("error killing client connections in primary: %v", err)
+	}
+	return nil
 }
 
 func shouldArchiveOutgoingPrimaryBinlogs(mariadb *mariadbv1alpha1.MariaDB, currentPrimaryReady bool) bool {

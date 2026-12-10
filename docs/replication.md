@@ -258,7 +258,7 @@ The steps involved in the switchover operation are:
 3. Wait until all the replicas are in sync with the current primary. The timeout for this step can be configured via the `spec.replication.replica.syncTimeout` option. If the timeout is reached, the switchover operation will be retried from the beginning.
 4. Promote the selected replica to be the new primary.
 5. Connect replicas to the new primary.
-6. Change the current primary to be a replica of the new primary.
+6. Change the current primary to be a replica of the new primary. Before releasing its lock, the operator sets `read_only` again and kills every client connection on it, sparing replication and server threads, so that no write that was waiting for the lock commits on the demoted primary. Writes from users with the `READ ONLY ADMIN` privilege, such as root, ignore `read_only` and would otherwise create errant GTIDs on it.
 
 If the switchover operation is stuck waiting for replicas to be in sync, you can check the `MariaDB` status to identify which replicas are causing the issue. Furthermore, if still in this step, you can cancel the switchover operation by setting back the `spec.replication.primary.podIndex` field back to the previous primary index.
 
