@@ -171,12 +171,12 @@ func (r *ReplicationReconciler) Reconcile(ctx context.Context, mdb *mariadbv1alp
 	defer req.Close()
 
 	if mdb.IsReplicationSwitchoverRequired() {
-		return ctrl.Result{}, r.reconcileSwitchover(ctx, req, switchoverLogger)
+		return r.reconcileSwitchover(ctx, req, switchoverLogger)
 	}
 	if result, err := r.reconcileReplication(ctx, req, logger); !result.IsZero() || err != nil {
 		return result, err
 	}
-	return ctrl.Result{}, r.reconcileSwitchover(ctx, req, switchoverLogger)
+	return r.reconcileSwitchover(ctx, req, switchoverLogger)
 }
 
 func (r *ReplicationReconciler) reconcileReplication(ctx context.Context, req *ReconcileRequest, logger logr.Logger) (ctrl.Result, error) {
@@ -395,7 +395,7 @@ func (r *ReplicationReconciler) replicaMasterHost(ctx context.Context, req *Reco
 // primaryHost returns the host the operator would configure replicas to follow for a given
 // primary index — the same expression ConfigureReplica uses.
 func (r *ReplicationReconciler) primaryHost(req *ReconcileRequest, primaryPodIndex int) string {
-	return statefulset.PodFQDNWithService(req.mariadb.ObjectMeta, primaryPodIndex, req.mariadb.InternalServiceKey().Name)
+	return primaryHostForIndex(req.mariadb, primaryPodIndex)
 }
 
 // replicaFollowsWrongPrimary reports whether an already-configured replica is

@@ -2,6 +2,7 @@ package replication
 
 import (
 	"fmt"
+	"time"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"k8s.io/utils/ptr"
@@ -15,6 +16,10 @@ func BackupSourceBlocker(mariadb *mariadbv1alpha1.MariaDB, replica string, obser
 	recorded := ptr.Deref(mariadb.Status.Replication, mariadbv1alpha1.ReplicationStatus{}).Replicas[replica]
 	if blocker := replicationErrorBlocker(recorded.ReplicaStatusVars); blocker != "" {
 		return fmt.Sprintf("MariaDB status records %s", blocker), nil
+	}
+	if recorded.StalledSince != nil {
+		return fmt.Sprintf("replica stalled since %s: %s", recorded.StalledSince.UTC().Format(time.RFC3339),
+			ptr.Deref(recorded.StalledMessage, "")), nil
 	}
 	if blocker := ReplicationStreamBlocker(mariadb, observed); blocker != "" {
 		return blocker, nil

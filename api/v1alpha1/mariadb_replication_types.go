@@ -575,6 +575,16 @@ type ReplicaStatus struct {
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=status
 	LastErrorTransitionTime metav1.Time `json:"lastErrorTransitionTime,omitempty"`
+	// StalledSince is when the replica was first observed stalled: behind the primary's gtid_binlog_pos, with every
+	// transaction it received applied, and nothing new received since the previous observation, while both
+	// replication threads run without error.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	StalledSince *metav1.Time `json:"stalledSince,omitempty"`
+	// StalledMessage describes the GTID gap of a stalled replica.
+	// +optional
+	// +operator-sdk:csv:customresourcedefinitions:type=status
+	StalledMessage *string `json:"stalledMessage,omitempty"`
 }
 
 // ReplicationStatus is the replication current state.

@@ -92,6 +92,19 @@ func TestBackupSourceBlocker(t *testing.T) {
 			wantBlocker:        "IO thread error 1236",
 		},
 		{
+			name: "stalled replica that looks healthy",
+			mariadb: mariadb(func(mdb *mariadbv1alpha1.MariaDB) {
+				mdb.Status.Replication.Replicas[replica] = mariadbv1alpha1.ReplicaStatus{
+					ReplicaStatusVars: healthy(),
+					StalledSince:      ptr.To(metav1.Now()),
+					StalledMessage:    ptr.To("replica receives no transactions while it is 9 transactions behind"),
+				}
+			}),
+			observed:           healthy(),
+			primaryGtidHistory: "0-10-5733",
+			wantBlocker:        "stalled",
+		},
+		{
 			name:               "observed IO thread error",
 			mariadb:            mariadb(nil),
 			observed:           withObserved(func(s *mariadbv1alpha1.ReplicaStatusVars) { s.LastIOErrno = ptr.To(1236) }),

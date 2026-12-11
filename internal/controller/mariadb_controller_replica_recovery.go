@@ -47,10 +47,26 @@ func shouldReconcileReplicaRecovery(mdb *mariadbv1alpha1.MariaDB) bool {
 		return false
 	}
 	if mdb.IsSwitchingPrimary() || mdb.IsReplicationSwitchoverRequired() || mdb.IsInitializing() || mdb.IsScalingOut() ||
-		mdb.IsRestoringBackup() || mdb.IsResizingStorage() || mdb.IsUpdating() {
+		mdb.IsRestoringBackup() || mdb.IsResizingStorage() {
 		return false
 	}
+	// An update holds its primary switchover while a replica can not catch up, so a stalled replica must be rebuilt
+	// for the update to finish.
+	if mdb.IsUpdating() {
+		return mdb.IsRecoveringReplicas() || hasRecoverableStalledReplica(mdb, time.Now())
+	}
 	return true
+}
+
+func hasRecoverableStalledReplica(mdb *mariadbv1alpha1.MariaDB, now time.Time) bool {
+	replication := ptr.Deref(mdb.Status.Replication, mariadbv1alpha1.ReplicationStatus{})
+	threshold := replicaErrorDurationThreshold(mdb)
+	for _, status := range replication.Replicas {
+		if replicationctrl.IsReplicaStallRecoverable(status, threshold, now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *MariaDBReconciler) reconcileReplicaRecovery(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
@@ -619,6 +635,11 @@ func isRecoverableError(mdb *mariadbv1alpha1.MariaDB, status mariadbv1alpha1.Rep
 			return true
 		}
 	}
+	if replicationctrl.IsReplicaStallRecoverable(status, replicaErrorDurationThreshold(mdb), time.Now()) {
+		logger.Info("Stalled replica surpassed threshold", "stalled-since", status.StalledSince.Time,
+			"message", ptr.Deref(status.StalledMessage, ""))
+		return true
+	}
 	lastIOErrno := ptr.Deref(status.LastIOErrno, 0)
 	lastSQLErrno := ptr.Deref(status.LastSQLErrno, 0)
 
@@ -661,19 +682,23 @@ func untilReplicaErrorThreshold(mdb *mariadbv1alpha1.MariaDB, now time.Time) (ti
 	var next time.Duration
 	found := false
 	for _, status := range mdb.Status.Replication.Replicas {
-		if ptr.Deref(status.LastIOErrno, 0) == 0 && ptr.Deref(status.LastSQLErrno, 0) == 0 {
-			continue
+		var since []time.Time
+		if (ptr.Deref(status.LastIOErrno, 0) != 0 || ptr.Deref(status.LastSQLErrno, 0) != 0) &&
+			!status.LastErrorTransitionTime.IsZero() {
+			since = append(since, status.LastErrorTransitionTime.Time)
 		}
-		if status.LastErrorTransitionTime.IsZero() {
-			continue
+		if status.StalledSince != nil {
+			since = append(since, status.StalledSince.Time)
 		}
-		remaining := status.LastErrorTransitionTime.Add(threshold).Sub(now)
-		if remaining <= 0 {
-			continue
-		}
-		if !found || remaining < next {
-			next = remaining
-			found = true
+		for _, start := range since {
+			remaining := start.Add(threshold).Sub(now)
+			if remaining <= 0 {
+				continue
+			}
+			if !found || remaining < next {
+				next = remaining
+				found = true
+			}
 		}
 	}
 	return next, found

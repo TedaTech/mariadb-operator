@@ -19,15 +19,21 @@ import (
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 var (
 	outgoingPrimaryBinlogRotateTimeout  = 10 * time.Second
 	outgoingPrimaryBinlogArchiveTimeout = 30 * time.Second
 	outgoingPrimaryKillTimeout          = 10 * time.Second
+)
+
+const (
+	switchoverPhaseCheckReplicaSync = "Check replicas can sync"
+	switchoverPhaseLockPrimary      = "Lock primary with read lock"
+	switchoverBlockedRequeue        = 30 * time.Second
 )
 
 type switchoverPhase struct {
@@ -49,20 +55,21 @@ func shouldReconcileSwitchover(mdb *mariadbv1alpha1.MariaDB) bool {
 	return mdb.IsReplicationSwitchoverRequired()
 }
 
-func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *ReconcileRequest, switchoverLogger logr.Logger) error {
+func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *ReconcileRequest,
+	switchoverLogger logr.Logger) (ctrl.Result, error) {
 	logger := switchoverLogger.WithValues("mariadb", req.mariadb.Name)
 
 	currentPrimaryReady, err := r.currentPrimaryReady(ctx, req.mariadb, req.replClientSet)
 	if err != nil {
-		return fmt.Errorf("error getting current primary readiness: %v", err)
+		return ctrl.Result{}, fmt.Errorf("error getting current primary readiness: %v", err)
 	}
 	req.currentPrimaryReady = currentPrimaryReady
 
 	if err := r.reconcileStaleSwitchover(ctx, req, logger); err != nil {
-		return fmt.Errorf("error reconciling stale switchover: %v", err)
+		return ctrl.Result{}, fmt.Errorf("error reconciling stale switchover: %v", err)
 	}
 	if !shouldReconcileSwitchover(req.mariadb) {
-		return nil
+		return ctrl.Result{}, nil
 	}
 
 	replication := ptr.Deref(req.mariadb.Spec.Replication, mariadbv1alpha1.Replication{})
@@ -78,12 +85,38 @@ func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *Re
 	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
 		condition.SetPrimarySwitching(&req.mariadb.Status, newPrimaryPodName)
 	}); err != nil {
-		return fmt.Errorf("error patching MariaDB status: %v", err)
+		return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
 	}
 
-	phases := []switchoverPhase{
+	if err := runSwitchoverPhases(ctx, req, r.switchoverPhases(), logger); err != nil {
+		var blocked *switchoverBlockedError
+		if errors.As(err, &blocked) {
+			return r.refuseSwitchover(ctx, req, newPrimaryPodName, blocked, logger)
+		}
+		return ctrl.Result{}, err
+	}
+
+	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
+		status.UpdateCurrentPrimary(req.mariadb, newPrimary)
+		condition.SetPrimarySwitched(&req.mariadb.Status)
+	}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
+	}
+
+	logger.Info("Primary switched")
+	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeNormal, mariadbv1alpha1.ReasonPrimarySwitched,
+		mariadbv1alpha1.ReasonPrimarySwitched, "Primary switched from index '%d' to index '%d'", *primary, newPrimary)
+	return ctrl.Result{}, nil
+}
+
+func (r *ReplicationReconciler) switchoverPhases() []switchoverPhase {
+	return []switchoverPhase{
 		{
-			name:      "Lock primary with read lock",
+			name:      switchoverPhaseCheckReplicaSync,
+			reconcile: r.checkReplicaSync,
+		},
+		{
+			name:      switchoverPhaseLockPrimary,
 			reconcile: r.lockPrimaryWithReadLock,
 		},
 		{
@@ -92,7 +125,7 @@ func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *Re
 		},
 		{
 			name:      "Wait sync",
-			reconcile: r.waitSync,
+			reconcile: r.waitSyncOrReleasePrimary,
 		},
 		{
 			name:      "Configure new primary",
@@ -119,27 +152,55 @@ func (r *ReplicationReconciler) reconcileSwitchover(ctx context.Context, req *Re
 			reconcile: r.archiveOutgoingPrimaryBinlogs,
 		},
 	}
+}
 
+func runSwitchoverPhases(ctx context.Context, req *ReconcileRequest, phases []switchoverPhase, logger logr.Logger) error {
 	for _, p := range phases {
 		if err := p.reconcile(ctx, req, logger.WithValues("phase", p.name)); err != nil {
 			if apierrors.IsNotFound(err) {
 				return err
 			}
-			return fmt.Errorf("error in %s switchover reconcile phase: %v", p.name, err)
+			var blocked *switchoverBlockedError
+			if errors.As(err, &blocked) {
+				return err
+			}
+			return fmt.Errorf("error in %s switchover reconcile phase: %w", p.name, err)
 		}
 	}
-
-	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
-		status.UpdateCurrentPrimary(req.mariadb, newPrimary)
-		condition.SetPrimarySwitched(&req.mariadb.Status)
-	}); err != nil {
-		return fmt.Errorf("error patching MariaDB status: %v", err)
-	}
-
-	logger.Info("Primary switched")
-	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeNormal, mariadbv1alpha1.ReasonPrimarySwitched,
-		mariadbv1alpha1.ReasonPrimarySwitched, "Primary switched from index '%d' to index '%d'", *primary, newPrimary)
 	return nil
+}
+
+func (r *ReplicationReconciler) checkReplicaSync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
+	if !req.currentPrimaryReady {
+		logger.Info("Skipped checking replica sync due to primary's non ready status")
+		return nil
+	}
+	primaryPodIndex, err := req.fromPrimaryPodIndex()
+	if err != nil {
+		return err
+	}
+	blocker, err := SwitchoverSyncBlocker(ctx, req.mariadb, req.replClientSet.ClientSet, primaryPodIndex)
+	if err != nil {
+		return fmt.Errorf("error checking replica sync: %v", err)
+	}
+	if blocker != "" {
+		return &switchoverBlockedError{reason: blocker}
+	}
+	return nil
+}
+
+func (r *ReplicationReconciler) refuseSwitchover(ctx context.Context, req *ReconcileRequest, newPrimaryPodName string,
+	blocked *switchoverBlockedError, logger logr.Logger) (ctrl.Result, error) {
+	logger.Info("Switchover refused before locking the primary. Requeuing...", "reason", blocked.reason)
+	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationSwitchoverBlocked,
+		mariadbv1alpha1.ReasonReplicationSwitchoverBlocked,
+		"Switchover to '%s' refused, the primary stays writable: %s", newPrimaryPodName, blocked.reason)
+	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
+		condition.SetPrimarySwitchoverBlocked(&req.mariadb.Status, newPrimaryPodName, blocked.reason)
+	}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
+	}
+	return ctrl.Result{RequeueAfter: switchoverBlockedRequeue}, nil
 }
 
 func (r *ReplicationReconciler) reconcileStaleSwitchover(ctx context.Context, req *ReconcileRequest,
@@ -155,15 +216,8 @@ func (r *ReplicationReconciler) reconcileStaleSwitchover(ctx context.Context, re
 	if err != nil {
 		return fmt.Errorf("error getting current primary client: %v", err)
 	}
-
-	logger.Info("Unlocking primary")
-	if err := currentPrimaryClient.UnlockTables(ctx); err != nil {
-		return fmt.Errorf("error unlocking primary: %v", err)
-	}
-
-	logger.Info("Disabling readonly in primary")
-	if err := currentPrimaryClient.DisableReadOnly(ctx); err != nil {
-		return fmt.Errorf("error disabling readonly in primary: %v", err)
+	if err := releasePrimary(ctx, currentPrimaryClient, logger); err != nil {
+		return err
 	}
 
 	if err := r.patchStatus(ctx, req.mariadb, func(status *mariadbv1alpha1.MariaDBStatus) {
@@ -210,11 +264,22 @@ func (r *ReplicationReconciler) setPrimaryReadOnly(ctx context.Context, req *Rec
 	return client.EnableReadOnly(ctx)
 }
 
-func (r *ReplicationReconciler) waitSync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
-	if req.currentPrimaryReady {
-		return r.waitForReplicaSync(ctx, req, logger)
+func (r *ReplicationReconciler) waitSyncOrReleasePrimary(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
+	if !req.currentPrimaryReady {
+		return r.waitForNewPrimarySync(ctx, req, logger)
 	}
-	return r.waitForNewPrimarySync(ctx, req, logger)
+	syncErr := r.waitForReplicaSync(ctx, req, logger)
+	if syncErr == nil {
+		return nil
+	}
+	primaryClient, err := req.replClientSet.currentPrimaryClient(ctx)
+	if err != nil {
+		return errors.Join(syncErr, err)
+	}
+	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationPrimaryUnlocked,
+		mariadbv1alpha1.ReasonReplicationPrimaryUnlocked, "Replica sync failed, unlocking the primary and disabling read_only: %v",
+		syncErr)
+	return releasePrimaryAfterFailedSync(ctx, primaryClient, syncErr, logger)
 }
 
 func (r *ReplicationReconciler) waitForReplicaSync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
@@ -242,7 +307,7 @@ func (r *ReplicationReconciler) waitForReplicaSync(ctx context.Context, req *Rec
 	logger.Info("Waiting for replicas to be synced with primary", "gtid", primaryGtid)
 	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeNormal, mariadbv1alpha1.ReasonReplicationReplicaSync,
 		mariadbv1alpha1.ReasonReplicationReplicaSync, "Waiting for replicas to be synced with primary")
-	replication := ptr.Deref(req.mariadb.Spec.Replication, mariadbv1alpha1.Replication{})
+	syncTimeout := replicaSyncTimeout(req.mariadb)
 
 	g := new(errgroup.Group)
 	g.SetLimit(int(req.mariadb.Spec.Replicas))
@@ -270,8 +335,6 @@ func (r *ReplicationReconciler) waitForReplicaSync(ctx context.Context, req *Rec
 			}
 
 			logger.V(1).Info("Syncing replica with primary GTID", "replica", i, "gtid", primaryGtid)
-			syncTimeout := ptr.Deref(replication.Replica.SyncTimeout, metav1.Duration{Duration: 10 * time.Second}).Duration
-
 			if err := replClient.WaitForReplicaGtid(ctx, primaryGtid, syncTimeout); err != nil {
 				logger.Error(err, "Error waiting for GTID in replica", "gtid", primaryGtid, "replica", i)
 				r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeWarning, mariadbv1alpha1.ReasonReplicationReplicaSyncErr,
@@ -293,7 +356,6 @@ func (r *ReplicationReconciler) waitForReplicaSync(ctx context.Context, req *Rec
 }
 
 func (r *ReplicationReconciler) waitForNewPrimarySync(ctx context.Context, req *ReconcileRequest, logger logr.Logger) error {
-	replication := ptr.Deref(req.mariadb.Spec.Replication, mariadbv1alpha1.Replication{})
 	newPrimaryClient, err := req.replClientSet.newPrimaryClient(ctx)
 	if err != nil {
 		return fmt.Errorf("error getting new primary client: %v", err)
@@ -321,8 +383,7 @@ func (r *ReplicationReconciler) waitForNewPrimarySync(ctx context.Context, req *
 	r.recorder.Eventf(req.mariadb, nil, corev1.EventTypeNormal, mariadbv1alpha1.ReasonReplicationPrimaryNewSync,
 		mariadbv1alpha1.ReasonReplicationPrimaryNewSync, "Waiting for new primary to be synced")
 
-	syncTimeout := ptr.Deref(replication.Replica.SyncTimeout, metav1.Duration{Duration: 10 * time.Second}).Duration
-	syncCtx, cancel := context.WithTimeout(ctx, syncTimeout)
+	syncCtx, cancel := context.WithTimeout(ctx, replicaSyncTimeout(req.mariadb))
 	defer cancel()
 
 	if err := wait.PollUntilSuccessOrContextCancel(syncCtx, logger, func(ctx context.Context) error {

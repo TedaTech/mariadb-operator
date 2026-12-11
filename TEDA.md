@@ -35,11 +35,14 @@ Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
 Everything here is a bug fix against upstream behaviour, except commit 25.
 There is no new configuration, except commit 27's
-`k8s.mariadb.com/replica-recovery-force` annotation. The one CRD change is commit 25's
-`status.selector` on MariaDB and MaxScale, which the scale subresource reads as
-its `labelSelectorPath`; apply the CRDs from this release's
-`deploy/crds/crds.yaml`, or the API server prunes the field and VPA keeps
-reporting `ConfigUnsupported`. The only other new persisted field is
+`k8s.mariadb.com/replica-recovery-force` annotation. There are two CRD changes,
+both status-only; apply the CRDs from this release's `deploy/crds/crds.yaml`, or
+the API server prunes the fields. Commit 25's `status.selector` on MariaDB and
+MaxScale is what the scale subresource reads as its `labelSelectorPath`; pruned,
+VPA keeps reporting `ConfigUnsupported`. Commit 35's `stalledSince` and
+`stalledMessage` on each `status.replication.replicas` entry record a stalled
+replica; pruned, the stall restarts on every observation and a stalled replica
+is never rebuilt. The only other new persisted field is
 `objectName` in the PITR archive's own `index.yaml` (commit 15), which makes
 that release forward-only: an older build cannot find archives written by it.
 
@@ -103,6 +106,9 @@ in CI until 2026-08-21 — see its section.
 | 32 | `fix(replication): never boot a replica on an empty datadir` — **needs the init image** | not filed |
 | 33 | `fix(replication): refuse to force-configure a replica with an empty datadir` | not filed |
 | 34 | `fix(replication): hand a Pod the scale out never restored to replica recovery` | not filed |
+| 35 | `fix(replication): rebuild a replica that stalled behind the primary` — **a CRD change** | not filed |
+| 36 | `fix(switchover): refuse a switchover whose replicas cannot sync, before locking the primary` | not filed |
+| 37 | `fix(switchover): release the primary when the replica sync fails` | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -627,6 +633,40 @@ VolumeSnapshot path writes no restore marker. Commit 34 ends a scale out
 without configuring a Pod it never restored, one without a `pb-init` Job or a
 PVC provisioned from the VolumeSnapshot, and leaves it to replica recovery;
 this is what releases a cluster already stuck in `ScaledOut=False`.
+
+### 28 — a stalled replica looks healthy and wedges the primary in a switchover loop (commits 35–37)
+
+Found on 2026-12-10 on edunorm `productionv2`: a thin-pool ENOSPC on 2026-12-09
+had torn the primary's binary log at `.000214:2964821`. Both replicas sat at
+`0-10-15117498`, about 98k transactions behind the primary's `0-10-15215xxx`,
+while `SHOW REPLICA STATUS` reported both threads running, no IO or SQL error
+and `Seconds_Behind_Master: 0`: the IO thread waited at the torn position and
+received nothing. Replica recovery never triggered, as it only acts on error
+codes. The data-plane update rolled both replicas and then switched the primary
+over: every attempt locked the primary, set `read_only`, timed out in
+`MASTER_GTID_WAIT` after `syncTimeout` and restarted from the lock, so the
+primary stayed fenced, a write outage, until the MariaDB was suspended.
+
+Commit 35 compares each replica's `gtid_current_pos` with the primary's
+`gtid_binlog_pos` per domain on every status reconcile, reading the primary
+first. A replica whose threads run without error, with `Seconds_Behind_Master`
+0, its relay log applied, its `gtid_io_pos` and `gtid_current_pos` unchanged
+since the previous observation and the primary ahead, gets `stalledSince` and
+`stalledMessage` with its gap, and a `ReplicaStalled` event. A replica applying
+what it received is never stalled. Replica recovery rebuilds it once the stall
+outlasts `recovery.errorDurationThreshold` (default 5m), with the usual safety
+checks, also while an update is in progress, which an update waiting on that
+replica otherwise never ends; a stalled replica is no `PhysicalBackup` source.
+Commit 36 runs a check before the switchover locks anything: every replica
+following the primary that is behind its `gtid_binlog_pos` must reach it within
+`syncTimeout`, waited for with `MASTER_GTID_WAIT` on an unlocked primary. A
+replica that does not is reported with its gap in a `SwitchoverBlocked` event
+and the `PrimarySwitched` condition, and the switchover is retried every 30
+seconds without fencing the primary; an update checks the same before it
+triggers the switchover, and waits. Commit 37 unlocks the primary and disables
+`read_only` in the same reconcile when the "Wait sync" phase still fails, with
+a `PrimaryUnlocked` event, through the same helper the stale-switchover reset
+uses.
 
 ## Evidence
 

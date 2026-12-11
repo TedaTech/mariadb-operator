@@ -34,3 +34,19 @@ func SetPrimarySwitched(c Conditioner) {
 		Message: "Switchover complete",
 	})
 }
+
+func SetPrimarySwitchoverBlocked(c Conditioner, newPrimary, reason string) {
+	msg := fmt.Sprintf("Switchover to '%s' blocked, the primary stays writable: %s", newPrimary, reason)
+	c.SetCondition(metav1.Condition{
+		Type:    mariadbv1alpha1.ConditionTypeReady,
+		Status:  metav1.ConditionFalse,
+		Reason:  mariadbv1alpha1.ConditionReasonSwitchPrimary,
+		Message: msg,
+	})
+	c.SetCondition(metav1.Condition{
+		Type:    mariadbv1alpha1.ConditionTypePrimarySwitched,
+		Status:  metav1.ConditionFalse,
+		Reason:  mariadbv1alpha1.ConditionReasonSwitchPrimary,
+		Message: msg,
+	})
+}

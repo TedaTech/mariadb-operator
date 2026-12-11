@@ -286,3 +286,105 @@ func isInHistory(gtid Gtid, history []Gtid) bool {
 	}
 	return false
 }
+
+// GtidGap is how far a replica's GTID position is from the primary's, per replication domain.
+type GtidGap struct {
+	// Behind is the number of transactions the replica lacks, by domain.
+	Behind map[uint32]uint64
+	// Errant are the replica GTIDs the primary's position does not reach: a higher sequence in a domain, or a domain
+	// the primary never wrote.
+	Errant []Gtid
+
+	primary map[uint32]Gtid
+	replica map[uint32]Gtid
+}
+
+// GtidGapFrom compares a replica position with the primary's, domain by domain. Sequence numbers are compared
+// regardless of server_id, as a domain's sequence keeps increasing across primaries.
+func GtidGapFrom(primary, replica []Gtid) GtidGap {
+	gap := GtidGap{
+		Behind:  make(map[uint32]uint64),
+		primary: make(map[uint32]Gtid),
+		replica: make(map[uint32]Gtid),
+	}
+	for _, gtid := range primary {
+		gap.primary[gtid.DomainID] = gtid
+	}
+	for _, gtid := range replica {
+		gap.replica[gtid.DomainID] = gtid
+	}
+	for domain, primaryGtid := range gap.primary {
+		replicaGtid, ok := gap.replica[domain]
+		if !ok {
+			gap.Behind[domain] = primaryGtid.SequenceID
+			continue
+		}
+		if replicaGtid.SequenceID < primaryGtid.SequenceID {
+			gap.Behind[domain] = primaryGtid.SequenceID - replicaGtid.SequenceID
+		}
+	}
+	for _, replicaGtid := range MergeByDomain(replica) {
+		primaryGtid, ok := gap.primary[replicaGtid.DomainID]
+		if !ok || replicaGtid.SequenceID > primaryGtid.SequenceID {
+			gap.Errant = append(gap.Errant, replicaGtid)
+		}
+	}
+	return gap
+}
+
+// ParseGtidGap compares two raw GTID positions, such as the primary's gtid_binlog_pos and a replica's gtid_current_pos.
+// An empty position has no GTIDs.
+func ParseGtidGap(primaryPos, replicaPos string) (GtidGap, error) {
+	var positions [2][]Gtid
+	for i, pos := range []string{primaryPos, replicaPos} {
+		if pos == "" {
+			continue
+		}
+		gtids, err := ParseAllGtids(pos)
+		if err != nil {
+			return GtidGap{}, fmt.Errorf("error parsing GTID position %q: %v", pos, err)
+		}
+		positions[i] = gtids
+	}
+	return GtidGapFrom(positions[0], positions[1]), nil
+}
+
+// InSync reports whether the replica has every primary transaction and none the primary lacks.
+func (g GtidGap) InSync() bool {
+	return len(g.Behind) == 0 && len(g.Errant) == 0
+}
+
+// BehindTransactions is the number of transactions the replica lacks, over all domains.
+func (g GtidGap) BehindTransactions() uint64 {
+	var total uint64
+	for _, behind := range g.Behind {
+		total += behind
+	}
+	return total
+}
+
+func (g GtidGap) String() string {
+	domains := make([]uint32, 0, len(g.Behind))
+	for domain := range g.Behind {
+		domains = append(domains, domain)
+	}
+	sort.Slice(domains, func(i, j int) bool { return domains[i] < domains[j] })
+
+	var parts []string
+	for _, domain := range domains {
+		primaryGtid := g.primary[domain]
+		replicaPos := "nothing"
+		if replicaGtid, ok := g.replica[domain]; ok {
+			replicaPos = replicaGtid.String()
+		}
+		parts = append(parts, fmt.Sprintf("%d transactions behind in domain %d (%s of %s)",
+			g.Behind[domain], domain, replicaPos, primaryGtid.String()))
+	}
+	if len(g.Errant) > 0 {
+		parts = append(parts, fmt.Sprintf("errant %s", GtidsToString(g.Errant...)))
+	}
+	if len(parts) == 0 {
+		return "in sync"
+	}
+	return strings.Join(parts, "; ")
+}
