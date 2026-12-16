@@ -99,10 +99,7 @@ func (r *MariaDBReconciler) reconcileReplicaRecovery(ctx context.Context, mariad
 		WithValues("replicas", replicasToRecover)
 
 	if len(replicasToRecover) == 0 {
-		if err := r.setReplicaRecoveredAndCleanup(ctx, mariadb); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
+		return r.setReplicaRecoveredAndCleanup(ctx, mariadb, logger)
 	}
 
 	if err := r.patchStatus(ctx, mariadb, func(status *mariadbv1alpha1.MariaDBStatus) error {
@@ -518,25 +515,39 @@ func (r *MariaDBReconciler) ensureReplicaRecovered(ctx context.Context, replica 
 	})
 }
 
-func (r *MariaDBReconciler) setReplicaRecoveredAndCleanup(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) error {
+func (r *MariaDBReconciler) setReplicaRecoveredAndCleanup(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB,
+	logger logr.Logger) (ctrl.Result, error) {
 	if !mariadb.IsRecoveringReplicas() {
-		return nil
+		return ctrl.Result{}, nil
 	}
+	jobs, err := r.listNamespaceJobs(ctx, mariadb)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if replicationctrl.IsPhysicalBackupJobRunning(mariadb.PhysicalBackupReplicaRecoveryKey().Name, jobs) {
+		logger.Info("No replica to recover left. Waiting for the recovery PhysicalBackup Job to finish before cleaning it up")
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+	if stopped := replicationctrl.UnintendedSQLThreadStops(mariadb, replicationctrl.ReplicasWithRunningJobs(mariadb, jobs)); len(stopped) > 0 {
+		logger.Info("Waiting for replica SQL threads stopped without error to run again", "stopped", stopped)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+
 	if err := r.patchStatus(ctx, mariadb, func(status *mariadbv1alpha1.MariaDBStatus) error {
 		condition.SetReplicaRecovered(status)
 		mariadb.SetReplicaToRecover(nil)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("error patching MariaDB status: %v", err)
+		return ctrl.Result{}, fmt.Errorf("error patching MariaDB status: %v", err)
 	}
 
 	if err := r.cleanupPhysicalBackup(ctx, mariadb.PhysicalBackupReplicaRecoveryKey()); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
 	if err := r.cleanupInitJobs(ctx, mariadb); err != nil {
-		return err
+		return ctrl.Result{}, err
 	}
-	return r.patch(ctx, mariadb, func(mdb *mariadbv1alpha1.MariaDB) error {
+	return ctrl.Result{}, r.patch(ctx, mariadb, func(mdb *mariadbv1alpha1.MariaDB) error {
 		delete(mdb.Annotations, metadata.ReplicaRecoveryForceAnnotation)
 		return nil
 	})

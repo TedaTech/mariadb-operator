@@ -835,6 +835,10 @@ func (c *Client) StartSlave(ctx context.Context, replOpts ...ReplicationOpt) err
 	return c.Exec(ctx, fmt.Sprintf("START SLAVE %s;", opts.ConnectionName))
 }
 
+func (c *Client) StartSlaveSQLThread(ctx context.Context) error {
+	return c.Exec(ctx, "START SLAVE SQL_THREAD;")
+}
+
 func (c *Client) StopSlave(ctx context.Context, replOpts ...ReplicationOpt) error {
 	opts := getReplOpts(replOpts...)
 	return c.Exec(ctx, fmt.Sprintf("STOP SLAVE %s;", opts.ConnectionName))

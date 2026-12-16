@@ -28,6 +28,8 @@ const (
 	// ConditionTypeReplicationConfigured indicates that replication has been successfully configured.
 	ConditionTypeReplicationConfigured string = "ReplicationConfigured"
 
+	ConditionTypeReplicaSQLThreadsRunning string = "ReplicaSQLThreadsRunning"
+
 	ConditionReasonStatefulSetNotReady    string = "StatefulSetNotReady"
 	ConditionReasonStatefulSetReady       string = "StatefulSetReady"
 	ConditionReasonRestoreBackup          string = "RestoreBackup"
@@ -57,12 +59,16 @@ const (
 	ConditionReasonReplicaRecoverError    string = "ReplicaRecoverError"
 	ConditionReasonReplicaRecoveryBlocked string = "ReplicaRecoveryBlocked"
 	ConditionReasonReplicationConfigured  string = "ReplicationConfigured"
-	ConditionReasonPendingUpdate          string = "PendingUpdate"
-	ConditionReasonUpdating               string = "Updating"
-	ConditionReasonUpdated                string = "Updated"
-	ConditionReasonSuspended              string = "Suspended"
-	ConditionReasonMaintenance            string = "Maintenance"
-	ConditionReasonCordoned               string = "Cordoned"
+
+	ConditionReasonReplicaSQLThreadStopped  string = "ReplicaSQLThreadStopped"
+	ConditionReasonReplicaSQLThreadsRunning string = "ReplicaSQLThreadsRunning"
+
+	ConditionReasonPendingUpdate string = "PendingUpdate"
+	ConditionReasonUpdating      string = "Updating"
+	ConditionReasonUpdated       string = "Updated"
+	ConditionReasonSuspended     string = "Suspended"
+	ConditionReasonMaintenance   string = "Maintenance"
+	ConditionReasonCordoned      string = "Cordoned"
 
 	ConditionReasonMaxScaleNotReady string = "MaxScaleNotReady"
 	ConditionReasonMaxScaleReady    string = "MaxScaleReady"

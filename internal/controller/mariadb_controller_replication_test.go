@@ -2,8 +2,10 @@ package controller
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
 	volumesnapshotv1 "github.com/kubernetes-csi/external-snapshotter/client/v8/apis/volumesnapshot/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
@@ -117,6 +119,52 @@ var _ = Describe("MariaDB replication", Ordered, func() {
 		By("Expecting to create a PodDisruptionBudget")
 		var pdb policyv1.PodDisruptionBudget
 		Expect(k8sClient.Get(testCtx, key, &pdb)).To(Succeed())
+	})
+
+	It("should start a replica SQL thread stopped without error", func() {
+		By("Expecting MariaDB to be ready eventually")
+		Eventually(func() bool {
+			if err := k8sClient.Get(testCtx, key, mdb); err != nil {
+				return false
+			}
+			return mdb.IsReady() && mdb.Status.CurrentPrimaryPodIndex != nil
+		}, testHighTimeout, testInterval).Should(BeTrue())
+
+		replicaIndex := (*mdb.Status.CurrentPrimaryPodIndex + 1) % int(mdb.Spec.Replicas)
+		replica := stsobj.PodName(mdb.ObjectMeta, replicaIndex)
+
+		By("Stopping the replica SQL thread without error, as a killed --safe-slave-backup leaves it")
+		executeSqlInPodByIndex(mdb, replicaIndex, "STOP SLAVE SQL_THREAD;")
+
+		By("Expecting the operator to start the replica SQL thread again")
+		Eventually(func(g Gomega) {
+			clientSet := sql.NewClientSet(mdb, testRefResolver)
+			defer clientSet.Close()
+			sqlClient, err := clientSet.ClientForIndex(testCtx, replicaIndex)
+			g.Expect(err).ToNot(HaveOccurred())
+			status, err := sqlClient.ReplicaStatus(testCtx, logr.Discard())
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(ptr.Deref(status.SlaveSQLRunning, false)).To(BeTrue())
+		}, testHighTimeout, testInterval).Should(Succeed())
+
+		By("Expecting a ReplicaSQLThreadStarted event")
+		Eventually(func(g Gomega) {
+			var eventList corev1.EventList
+			g.Expect(k8sClient.List(testCtx, &eventList, client.InNamespace(mdb.Namespace))).To(Succeed())
+			g.Expect(eventList.Items).To(ContainElement(Satisfy(func(e corev1.Event) bool {
+				return e.InvolvedObject.Name == mdb.Name && e.Reason == mariadbv1alpha1.ReasonReplicationReplicaSQLThreadStarted &&
+					strings.Contains(e.Message, replica)
+			})))
+		}, testTimeout, testInterval).Should(Succeed())
+
+		By("Expecting the ReplicaSQLThreadsRunning condition to be True eventually")
+		Eventually(func() bool {
+			if err := k8sClient.Get(testCtx, key, mdb); err != nil {
+				return false
+			}
+			return meta.IsStatusConditionTrue(mdb.Status.Conditions, mariadbv1alpha1.ConditionTypeReplicaSQLThreadsRunning) &&
+				mdb.IsReady()
+		}, testHighTimeout, testInterval).Should(BeTrue())
 	})
 
 	// Consecutive switchovers promote nodes that may have retained binary logs from a previous primary.
