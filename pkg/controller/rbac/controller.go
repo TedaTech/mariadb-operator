@@ -100,7 +100,7 @@ func (r *RBACReconciler) ReconcileMariadbRBAC(ctx context.Context, mariadb *mari
 	if err != nil {
 		return fmt.Errorf("error reconciling ServiceAccount: %v", err)
 	}
-	if !mariadb.IsHAEnabled() {
+	if !mariadb.HasDataPlaneAgent() {
 		return nil
 	}
 

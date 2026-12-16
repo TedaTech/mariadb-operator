@@ -21,8 +21,8 @@ type ClientSet struct {
 
 func NewClientSet(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB, env *environment.OperatorEnv,
 	refResolver *refresolver.RefResolver, opts ...mdbhttp.Option) (*ClientSet, error) {
-	if !mariadb.IsHAEnabled() {
-		return nil, errors.New("HA should be enabled to create an agent ClientSet")
+	if !mariadb.HasDataPlaneAgent() {
+		return nil, errors.New("the data-plane agent should be enabled to create an agent ClientSet")
 	}
 	clientOpts, err := getClientOpts(ctx, mariadb, env, refResolver)
 	if err != nil {

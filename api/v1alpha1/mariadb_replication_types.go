@@ -384,12 +384,9 @@ func (r *Replication) SetDefaults(mdb *MariaDB, env *environment.OperatorEnv) er
 			return fmt.Errorf("error bumping replication init image: %v", err)
 		}
 		r.InitContainer.Image = initBumped
-
-		agentBumped, err := docker.SetTagOrDigest(env.MariadbOperatorImage, r.Agent.Image)
-		if err != nil {
-			return fmt.Errorf("error bumping replication agent image: %v", err)
-		}
-		r.Agent.Image = agentBumped
+	}
+	if err := r.Agent.autoUpdateImage(mdb, env); err != nil {
+		return fmt.Errorf("error bumping replication agent image: %v", err)
 	}
 
 	return nil

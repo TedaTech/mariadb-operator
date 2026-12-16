@@ -304,14 +304,27 @@ func (b *BackupCommand) MariadbBackup(mariadb *mariadbv1alpha1.MariaDB, backupFi
 			"echo 💾 Taking backup: %s",
 			b.getTargetFilePath(),
 		),
-		fmt.Sprintf(
-			"mariadb-backup %s %s > %s",
-			connFlags,
-			args,
-			b.getTargetFilePath(),
-		),
 	}
+	if mariadb.IsStandalonePointInTimeRecoveryEnabled() {
+		cmds = append(cmds, anchorBinlogTimelineCmd(connFlags, strings.Join(b.tlsArgs(mariadb), " ")))
+	}
+	cmds = append(cmds, fmt.Sprintf(
+		"mariadb-backup %s %s > %s",
+		connFlags,
+		args,
+		b.getTargetFilePath(),
+	))
 	return NewBashCommand(cmds), nil
+}
+
+// anchorBinlogTimelineCmd writes one binary logged statement when the server has no GTID yet. The entrypoint initializes a
+// standalone with binary logging off, so an idle one has an empty gtid_binlog_pos, and its backup would carry no GTID to
+// start a binary log replay from.
+func anchorBinlogTimelineCmd(connFlags, tlsFlags string) string {
+	return fmt.Sprintf(`if [ -z "$(mariadb %[1]s %[2]s --skip-column-names -e 'SELECT @@gtid_binlog_pos')" ]; then
+	echo "💾 Anchoring the binary log timeline";
+	mariadb %[1]s %[2]s -e 'FLUSH PRIVILEGES';
+fi`, connFlags, tlsFlags)
 }
 
 func (b *BackupCommand) MariadbBackupMeta() *Command {
