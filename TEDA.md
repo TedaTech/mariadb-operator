@@ -687,7 +687,12 @@ its image. A new agent image alone never restarts the only Pod:
 only difference from the existing Pod template (semantic derivative, so API
 server defaults do not count), and the new image goes out in the next restart
 that happens anyway, a server image bump for one. A removed field is not seen
-as a difference, which only delays the agent image, never adds a restart. Everything else is gated by `HasDataPlaneAgent`, which equals
+as a difference, which only delays the agent image, never adds a restart. The
+entrypoint initializes a server with binary logging off, so an idle standalone
+has an empty `gtid_binlog_pos` and its PhysicalBackup has no GTID to start a
+replay from: the backup Job's metadata step crash-looped on it in CI. A
+standalone's backup now first runs `FLUSH PRIVILEGES`, which is binary logged,
+when `gtid_binlog_pos` is empty. Everything else is gated by `HasDataPlaneAgent`, which equals
 `IsHAEnabled` for every MariaDB without the reference, so no existing MariaDB
 rolls on upgrade. Adding the reference restarts the standalone once.
 
