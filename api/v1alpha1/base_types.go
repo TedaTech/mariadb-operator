@@ -8,6 +8,7 @@ import (
 	"time"
 
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/docker"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/environment"
 	cron "github.com/robfig/cron/v3"
 	corev1 "k8s.io/api/core/v1"
@@ -354,6 +355,18 @@ func (r *Agent) SetDefaults(mariadb *MariaDB, env *environment.OperatorEnv) erro
 	if r.GracefulShutdownTimeout == nil {
 		r.GracefulShutdownTimeout = ptr.To(metav1.Duration{Duration: 1 * time.Second})
 	}
+	return nil
+}
+
+func (r *Agent) autoUpdateImage(mariadb *MariaDB, env *environment.OperatorEnv) error {
+	if !ptr.Deref(mariadb.Spec.UpdateStrategy.AutoUpdateDataPlane, false) {
+		return nil
+	}
+	image, err := docker.SetTagOrDigest(env.MariadbOperatorImage, r.Image)
+	if err != nil {
+		return err
+	}
+	r.Image = image
 	return nil
 }
 

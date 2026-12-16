@@ -681,9 +681,13 @@ standalone with the reference gets `log_bin` and `log_basename=<name>` in
 `--config-dir` is the mounted `conf.d`, as the replication init container and
 its `mariadb.conf.d` volume are not there), the agent's RBAC, ServiceAccount
 token and basic-auth Secret, and the root password push. The agent lives in
-`spec.replication.agent` with `enabled` unset, defaulted once and never bumped
-by `autoUpdateDataPlane`: a new agent image restarts the only Pod, so it is a
-deliberate change. Everything else is gated by `HasDataPlaneAgent`, which equals
+`spec.replication.agent` with `enabled` unset, and `autoUpdateDataPlane` bumps
+its image. A new agent image alone never restarts the only Pod:
+`holdBackStandaloneAgentImage` keeps the running agent image while it is the
+only difference from the existing Pod template (semantic derivative, so API
+server defaults do not count), and the new image goes out in the next restart
+that happens anyway, a server image bump for one. A removed field is not seen
+as a difference, which only delays the agent image, never adds a restart. Everything else is gated by `HasDataPlaneAgent`, which equals
 `IsHAEnabled` for every MariaDB without the reference, so no existing MariaDB
 rolls on upgrade. Adding the reference restarts the standalone once.
 

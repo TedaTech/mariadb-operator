@@ -445,6 +445,14 @@ func (r *MariaDBReconciler) reconcileStatefulSet(ctx context.Context, mariadb *m
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("error building StatefulSet: %v", err)
 	}
+	if mariadb.IsStandalonePointInTimeRecoveryEnabled() {
+		var existingSts appsv1.StatefulSet
+		if err := r.Get(ctx, key, &existingSts); err == nil {
+			desiredSts = holdBackStandaloneAgentImage(desiredSts, &existingSts)
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("error getting StatefulSet: %v", err)
+		}
+	}
 	shouldUpdate := mariadb.Spec.UpdateStrategy.Type != mariadbv1alpha1.NeverUpdateType
 
 	if err := r.StatefulSetReconciler.ReconcileWithUpdates(ctx, desiredSts, shouldUpdate); err != nil {

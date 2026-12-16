@@ -30,7 +30,7 @@ The operator uses [mariadb-binlog](https://mariadb.com/docs/server/clients-and-u
 
 Regarding supported MariaB topologies, binary log archiving and point-in-time recovery are supported by the __[asynchronous replication topology](./replication.md)__, which already relies on the binary logs for replication, and by the standalone topology (`replicas: 1`, no `replication` or `galera`). Galera will be supported in upcoming releases.
 
-A standalone `MariaDB` with `pointInTimeRecoveryRef` gets `log_bin` and `log_basename` in its default configuration and the [sidecar agent](./data_plane.md#agent-sidecar) that archives the binary logs, without enabling replication: no init container, no replication probes. The agent is configured in `spec.replication.agent` while `spec.replication.enabled` stays `false`, and its image is set once, when the reference is added: `autoUpdateDataPlane` does not bump it, because any change to the Pod template restarts the only Pod. Adding or removing the reference restarts that Pod.
+A standalone `MariaDB` with `pointInTimeRecoveryRef` gets `log_bin` and `log_basename` in its default configuration and the [sidecar agent](./data_plane.md#agent-sidecar) that archives the binary logs, without enabling replication: no init container, no replication probes. The agent is configured in `spec.replication.agent` while `spec.replication.enabled` stays `false`, and `autoUpdateDataPlane` bumps its image like the replication agent's. A new agent image never restarts the only Pod by itself: while it is the only change to the Pod template, the operator keeps the running agent image, and the new one is rolled out with the next restart, such as a server image bump. Adding or removing the reference restarts that Pod.
 
 ## Storage types
 

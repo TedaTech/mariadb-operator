@@ -2583,7 +2583,7 @@ var _ = Describe("MariaDB types", func() {
 			Expect(ptr.Deref(agent.KubernetesAuth, KubernetesAuth{}).Enabled).To(BeTrue())
 		})
 
-		It("should keep the agent image of a standalone pinned when the operator image changes", func() {
+		It("should bump the agent image of a standalone with autoUpdateDataPlane", func() {
 			mdb := &MariaDB{
 				ObjectMeta: objMeta,
 				Spec: MariaDBSpec{
@@ -2598,7 +2598,7 @@ var _ = Describe("MariaDB types", func() {
 			Expect(mdb.SetDefaults(&environment.OperatorEnv{
 				MariadbOperatorImage: "ghcr.io/mariadb-operator/mariadb-operator:v0.0.2",
 			})).To(Succeed())
-			Expect(mdb.Spec.Replication.Agent.Image).To(Equal("ghcr.io/mariadb-operator/mariadb-operator:v0.0.1"))
+			Expect(mdb.Spec.Replication.Agent.Image).To(Equal("ghcr.io/mariadb-operator/mariadb-operator:v0.0.2"))
 		})
 
 		It("should leave a standalone without point-in-time recovery without replication", func() {

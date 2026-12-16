@@ -1032,6 +1032,9 @@ func (m *MariaDB) SetDefaults(env *environment.OperatorEnv) error {
 		if err := m.Spec.Replication.Agent.SetDefaults(m, env); err != nil {
 			return fmt.Errorf("error setting standalone agent defaults: %v", err)
 		}
+		if err := m.Spec.Replication.Agent.autoUpdateImage(m, env); err != nil {
+			return fmt.Errorf("error bumping standalone agent image: %v", err)
+		}
 	}
 	if m.Spec.BootstrapFrom != nil {
 		m.Spec.BootstrapFrom.SetDefaults(m)
