@@ -124,7 +124,7 @@ func (b *Builder) mariadbContainers(mariadb *mariadbv1alpha1.MariaDB, opts ...ma
 	var containers []corev1.Container
 	containers = append(containers, *mariadbContainer)
 
-	if mariadb.IsHAEnabled() && mariadbOpts.includeDataPlane {
+	if mariadb.HasDataPlaneAgent() && mariadbOpts.includeDataPlane {
 		agentContainer, err := b.dataPlaneAgentContainer(mariadb, opts...)
 		if err != nil {
 			return nil, err
@@ -267,7 +267,7 @@ func (b *Builder) dataPlaneAgentContainer(mariadb *mariadbv1alpha1.MariaDB, opts
 			string(*topology),
 			fmt.Sprintf("--addr=:%d", agent.Port),
 			fmt.Sprintf("--probe-addr=:%d", agent.ProbePort),
-			fmt.Sprintf("--config-dir=%s", galeraresources.GaleraConfigMountPath),
+			fmt.Sprintf("--config-dir=%s", agentConfigDir(mariadb)),
 			fmt.Sprintf("--state-dir=%s", MariadbStorageMountPath),
 		}...)
 		if agent.GracefulShutdownTimeout != nil {
@@ -315,6 +315,13 @@ func (b *Builder) dataPlaneAgentContainer(mariadb *mariadbv1alpha1.MariaDB, opts
 		return defaultAgentProbe(agent)
 	}()
 	return container, nil
+}
+
+func agentConfigDir(mariadb *mariadbv1alpha1.MariaDB) string {
+	if mariadb.IsHAEnabled() {
+		return galeraresources.GaleraConfigMountPath
+	}
+	return ConfigMountPath
 }
 
 func (b *Builder) mariadbInitContainers(mariadb *mariadbv1alpha1.MariaDB, opts ...mariadbPodOpt) ([]corev1.Container, error) {
@@ -788,7 +795,7 @@ func mariadbVolumeMounts(mariadb *mariadbv1alpha1.MariaDB, opts ...mariadbPodOpt
 			MountPath: MariadbConfigMountPath,
 		})
 	}
-	if mariadb.IsHAEnabled() && mariadbOpts.includeDataPlane {
+	if mariadb.HasDataPlaneAgent() && mariadbOpts.includeDataPlane {
 		_, agent, err := mariadb.GetDataPlaneAgent()
 		if err != nil {
 			return nil, fmt.Errorf("error getting data-plane agent: %v", err)

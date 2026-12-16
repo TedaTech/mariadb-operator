@@ -1025,6 +1025,14 @@ func (m *MariaDB) SetDefaults(env *environment.OperatorEnv) error {
 			return fmt.Errorf("error setting replication defaults: %v", err)
 		}
 	}
+	if m.IsStandalonePointInTimeRecoveryEnabled() {
+		if m.Spec.Replication == nil {
+			m.Spec.Replication = &Replication{}
+		}
+		if err := m.Spec.Replication.Agent.SetDefaults(m, env); err != nil {
+			return fmt.Errorf("error setting standalone agent defaults: %v", err)
+		}
+	}
 	if m.Spec.BootstrapFrom != nil {
 		m.Spec.BootstrapFrom.SetDefaults(m)
 	}
@@ -1089,11 +1097,22 @@ func (m *MariaDB) MaxScaleServerReplicas() int {
 }
 
 // IsPointInTimeRecoveryEnabled indicates whether binary log archival is activated to enable point-in-time recovery.
+// It is supported by the replication and standalone topologies.
 func (m *MariaDB) IsPointInTimeRecoveryEnabled() bool {
-	if !m.IsReplicationEnabled() {
+	if m.IsGaleraEnabled() {
 		return false
 	}
 	return m.Spec.PointInTimeRecoveryRef != nil
+}
+
+// IsStandalonePointInTimeRecoveryEnabled indicates whether a MariaDB without HA archives its binary logs.
+func (m *MariaDB) IsStandalonePointInTimeRecoveryEnabled() bool {
+	return !m.IsHAEnabled() && m.IsPointInTimeRecoveryEnabled()
+}
+
+// HasDataPlaneAgent indicates whether the MariaDB Pods run the data-plane agent sidecar.
+func (m *MariaDB) HasDataPlaneAgent() bool {
+	return m.IsHAEnabled() || m.IsPointInTimeRecoveryEnabled()
 }
 
 // InternalRootPasswordSecretKey returns the key for the internal root password secret.
@@ -1429,15 +1448,15 @@ func (m *MariaDB) GetDataPlaneInitContainer() (*Topology, *InitContainer, error)
 
 // Get MariaDB data-plane agent
 func (m *MariaDB) GetDataPlaneAgent() (*Topology, *Agent, error) {
-	if !m.IsHAEnabled() {
-		return nil, nil, errors.New("high availability must be enabled")
+	if !m.HasDataPlaneAgent() {
+		return nil, nil, errors.New("high availability or point-in-time recovery must be enabled")
 	}
 	galera := ptr.Deref(m.Spec.Galera, Galera{})
 	if galera.Enabled {
 		return &TopologyGalera, &galera.Agent, nil
 	}
 	replication := ptr.Deref(m.Spec.Replication, Replication{})
-	if replication.Enabled {
+	if replication.Enabled || m.IsStandalonePointInTimeRecoveryEnabled() {
 		return &TopologyReplication, &replication.Agent, nil
 	}
 	return nil, nil, errors.New("agent could not be found")

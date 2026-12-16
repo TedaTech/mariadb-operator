@@ -28,7 +28,9 @@ Point-in-time recovery (PITR) is a feature that allows you to restore a MariaDB 
 
 The operator uses [mariadb-binlog](https://mariadb.com/docs/server/clients-and-utilities/logging-tools/mariadb-binlog) to replay binary logs, in particular, it filters binlog events by passing a GTID to mariadb-binlog via the [`--start-position`](https://mariadb.com/docs/server/clients-and-utilities/logging-tools/mariadb-binlog/mariadb-binlog-options#j-pos-start-position-pos) flag. This is only supported by __MariaDB server 10.8 and later__, so make sure you are using a compatible MariaDB version.
 
-Regarding supported MariaB topologies, at the moment, binary log archiving and point-in-time recovery are only supported by the __[asynchronous replication topology](./replication.md)__, which already relies on the binary logs for replication. Galera and standalone topologies will be supported in upcoming releases.
+Regarding supported MariaB topologies, binary log archiving and point-in-time recovery are supported by the __[asynchronous replication topology](./replication.md)__, which already relies on the binary logs for replication, and by the standalone topology (`replicas: 1`, no `replication` or `galera`). Galera will be supported in upcoming releases.
+
+A standalone `MariaDB` with `pointInTimeRecoveryRef` gets `log_bin` and `log_basename` in its default configuration and the [sidecar agent](./data_plane.md#agent-sidecar) that archives the binary logs, without enabling replication: no init container, no replication probes. The agent is configured in `spec.replication.agent` while `spec.replication.enabled` stays `false`, and its image is set once, when the reference is added: `autoUpdateDataPlane` does not bump it, because any change to the Pod template restarts the only Pod. Adding or removing the reference restarts that Pod.
 
 ## Storage types
 
@@ -178,7 +180,7 @@ The backup taken in the new primary will establish a baseline for a new [binlog 
 
 ## Archival
 
-The mariadb-operator [sidecar agent](./data_plane.md#agent-sidecar) will periodically check for new binary logs and archive them to the configured object storage. The archival process is performed on the primary `Pod` in the asynchronous replication topology, you may check the logs of the agent sidecar container, Kubernetes events and status of the `MariaDB` objects to monitor the current status of the archival process:
+The mariadb-operator [sidecar agent](./data_plane.md#agent-sidecar) will periodically check for new binary logs and archive them to the configured object storage. The archival process is performed on the primary `Pod` in the asynchronous replication topology, and on the only `Pod` of a standalone, you may check the logs of the agent sidecar container, Kubernetes events and status of the `MariaDB` objects to monitor the current status of the archival process:
 
 ```bash
 kubectl logs -l k8s.mariadb.com/role=primary -c agent --tail 20

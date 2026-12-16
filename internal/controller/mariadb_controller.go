@@ -313,7 +313,7 @@ func (r *MariaDBReconciler) reconcileSecret(ctx context.Context, mariadb *mariad
 		secretKeyRefs = append(secretKeyRefs, *mariadb.Spec.PasswordSecretKeyRef)
 	}
 
-	if mariadb.IsHAEnabled() {
+	if mariadb.HasDataPlaneAgent() {
 		_, agent, err := mariadb.GetDataPlaneAgent()
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("error getting data-plane agent: %v", err)
@@ -694,7 +694,7 @@ func (r *MariaDBReconciler) reconcileInternalService(ctx context.Context, mariad
 	if mariadb.Spec.ServicePorts != nil {
 		ports = append(ports, kadapter.ToKubernetesSlice(mariadb.Spec.ServicePorts)...)
 	}
-	if mariadb.IsHAEnabled() {
+	if mariadb.HasDataPlaneAgent() {
 		_, agent, err := mariadb.GetDataPlaneAgent()
 		if err != nil {
 			return fmt.Errorf("error getting data-plane agent: %v", err)
@@ -1264,14 +1264,24 @@ default_time_zone = {{ . }}
 {{- with .LogSlaveUpdates }}
 log_slave_updates=ON
 {{- end }}
+{{- with .LogBasename }}
+log_bin
+log_basename={{ . }}
+{{- end }}
 `)
 
+	var logBasename string
+	if mariadb.IsStandalonePointInTimeRecoveryEnabled() {
+		logBasename = mariadb.Name
+	}
 	buf := new(bytes.Buffer)
 	err := tpl.Execute(buf, struct {
 		TimeZone        *string
 		LogSlaveUpdates bool
+		LogBasename     string
 	}{
-		TimeZone: mariadb.Spec.TimeZone,
+		TimeZone:    mariadb.Spec.TimeZone,
+		LogBasename: logBasename,
 		// See: https://mariadb.com/docs/server/ha-and-performance/standard-replication/replication-and-binary-log-system-variables#log_slave_updates
 		// We set this so:
 		// - We don't have to re-configure the replication in the replica cluster when primary cluster changes

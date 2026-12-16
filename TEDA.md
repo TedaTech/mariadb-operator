@@ -33,7 +33,7 @@ restarted are never archived**, while the archiver reports success. See commit
 Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
-Everything here is a bug fix against upstream behaviour, except commit 25.
+Everything here is a bug fix against upstream behaviour, except commits 25 and 38.
 There is no new configuration, except commit 27's
 `k8s.mariadb.com/replica-recovery-force` annotation. There are two CRD changes,
 both status-only; apply the CRDs from this release's `deploy/crds/crds.yaml`, or
@@ -109,6 +109,7 @@ in CI until 2026-08-21 — see its section.
 | 35 | `fix(replication): rebuild a replica that stalled behind the primary` — **a CRD change** | not filed |
 | 36 | `fix(switchover): refuse a switchover whose replicas cannot sync, before locking the primary` | not filed |
 | 37 | `fix(switchover): release the primary when the replica sync fails` | not filed |
+| 38 | `feat(pitr): archive binary logs of a standalone MariaDB` — **the second exception to "bug fixes only"** | upstream lists standalone PITR as planned in `docs/pitr.md` |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -667,6 +668,24 @@ triggers the switchover, and waits. Commit 37 unlocks the primary and disables
 `read_only` in the same reconcile when the "Wait sync" phase still fails, with
 a `PrimaryUnlocked` event, through the same helper the stale-switchover reset
 uses.
+
+### 29 — a standalone MariaDB cannot have point-in-time recovery (commit 38)
+
+Every MariaDB gets point-in-time recovery, HA or not. Upstream gated
+`IsPointInTimeRecoveryEnabled` on `spec.replication.enabled`, so a
+`pointInTimeRecoveryRef` on a single-replica MariaDB did nothing, and enabling
+replication on it was not an option: the webhook rejects replication with fewer
+than two replicas. Commit 38 enables it for any non-Galera MariaDB. A
+standalone with the reference gets `log_bin` and `log_basename=<name>` in
+`0-default.cnf`, the agent sidecar with `--binary-log-archival` (its
+`--config-dir` is the mounted `conf.d`, as the replication init container and
+its `mariadb.conf.d` volume are not there), the agent's RBAC, ServiceAccount
+token and basic-auth Secret, and the root password push. The agent lives in
+`spec.replication.agent` with `enabled` unset, defaulted once and never bumped
+by `autoUpdateDataPlane`: a new agent image restarts the only Pod, so it is a
+deliberate change. Everything else is gated by `HasDataPlaneAgent`, which equals
+`IsHAEnabled` for every MariaDB without the reference, so no existing MariaDB
+rolls on upgrade. Adding the reference restarts the standalone once.
 
 ## Evidence
 

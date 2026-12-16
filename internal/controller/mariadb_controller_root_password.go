@@ -184,7 +184,7 @@ func (r *MariaDBReconciler) reconcileRootPasswordInMariaDB(ctx context.Context, 
 // - If galera is enabled, updates `wsrep_sst_auth`
 // @TODO: When https://github.com/mariadb-operator/mariadb-operator/pull/1621 is merged, we can remove the check for IsHAEnabled
 func (r *MariaDBReconciler) reconcileRootPasswordInDataPlane(ctx context.Context, mariadb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
-	if !mariadb.IsHAEnabled() {
+	if !mariadb.HasDataPlaneAgent() {
 		return ctrl.Result{}, nil
 	}
 

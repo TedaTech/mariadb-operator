@@ -2527,6 +2527,87 @@ var _ = Describe("MariaDB types", func() {
 		)
 	})
 
+	Describe("IsPointInTimeRecoveryEnabled", func() {
+		pitrRef := &LocalObjectReference{Name: "pitr"}
+		DescribeTable("should determine whether binary logs are archived and the agent runs",
+			func(mdb *MariaDB, wantPITR, wantStandalonePITR, wantAgent bool) {
+				Expect(mdb.IsPointInTimeRecoveryEnabled()).To(Equal(wantPITR))
+				Expect(mdb.IsStandalonePointInTimeRecoveryEnabled()).To(Equal(wantStandalonePITR))
+				Expect(mdb.HasDataPlaneAgent()).To(Equal(wantAgent))
+			},
+			Entry("standalone", &MariaDB{Spec: MariaDBSpec{Replicas: 1}}, false, false, false),
+			Entry(
+				"standalone with point-in-time recovery",
+				&MariaDB{Spec: MariaDBSpec{Replicas: 1, PointInTimeRecoveryRef: pitrRef}},
+				true, true, true,
+			),
+			Entry(
+				"replication",
+				&MariaDB{Spec: MariaDBSpec{Replicas: 3, Replication: &Replication{Enabled: true}}},
+				false, false, true,
+			),
+			Entry(
+				"replication with point-in-time recovery",
+				&MariaDB{Spec: MariaDBSpec{Replicas: 3, Replication: &Replication{Enabled: true}, PointInTimeRecoveryRef: pitrRef}},
+				true, false, true,
+			),
+			Entry(
+				"Galera with point-in-time recovery",
+				&MariaDB{Spec: MariaDBSpec{Replicas: 3, Galera: &Galera{Enabled: true}, PointInTimeRecoveryRef: pitrRef}},
+				false, false, true,
+			),
+		)
+
+		It("should run the replication agent of a standalone with point-in-time recovery", func() {
+			mdb := &MariaDB{
+				ObjectMeta: objMeta,
+				Spec:       MariaDBSpec{Replicas: 1, PointInTimeRecoveryRef: pitrRef},
+			}
+			_, _, err := (&MariaDB{Spec: MariaDBSpec{Replicas: 1}}).GetDataPlaneAgent()
+			Expect(err).To(HaveOccurred())
+
+			Expect(mdb.SetDefaults(&environment.OperatorEnv{
+				RelatedMariadbImage:  "mariadb:11.0.3",
+				MariadbOperatorImage: "ghcr.io/mariadb-operator/mariadb-operator:v0.0.1",
+			})).To(Succeed())
+			Expect(mdb.IsReplicationEnabled()).To(BeFalse())
+			Expect(mdb.IsHAEnabled()).To(BeFalse())
+			Expect(mdb.Spec.Replication.InitContainer).To(BeZero())
+
+			topology, agent, err := mdb.GetDataPlaneAgent()
+			Expect(err).ToNot(HaveOccurred())
+			Expect(*topology).To(Equal(TopologyReplication))
+			Expect(agent.Image).To(Equal("ghcr.io/mariadb-operator/mariadb-operator:v0.0.1"))
+			Expect(agent.Port).To(Equal(int32(5555)))
+			Expect(agent.ProbePort).To(Equal(int32(5566)))
+			Expect(ptr.Deref(agent.KubernetesAuth, KubernetesAuth{}).Enabled).To(BeTrue())
+		})
+
+		It("should keep the agent image of a standalone pinned when the operator image changes", func() {
+			mdb := &MariaDB{
+				ObjectMeta: objMeta,
+				Spec: MariaDBSpec{
+					Replicas:               1,
+					PointInTimeRecoveryRef: pitrRef,
+					UpdateStrategy:         UpdateStrategy{AutoUpdateDataPlane: ptr.To(true)},
+				},
+			}
+			Expect(mdb.SetDefaults(&environment.OperatorEnv{
+				MariadbOperatorImage: "ghcr.io/mariadb-operator/mariadb-operator:v0.0.1",
+			})).To(Succeed())
+			Expect(mdb.SetDefaults(&environment.OperatorEnv{
+				MariadbOperatorImage: "ghcr.io/mariadb-operator/mariadb-operator:v0.0.2",
+			})).To(Succeed())
+			Expect(mdb.Spec.Replication.Agent.Image).To(Equal("ghcr.io/mariadb-operator/mariadb-operator:v0.0.1"))
+		})
+
+		It("should leave a standalone without point-in-time recovery without replication", func() {
+			mdb := &MariaDB{ObjectMeta: objMeta, Spec: MariaDBSpec{Replicas: 1}}
+			Expect(mdb.SetDefaults(env)).To(Succeed())
+			Expect(mdb.Spec.Replication).To(BeNil())
+		})
+	})
+
 	Describe("IsServiceMonitorEnabled", func() {
 		DescribeTable("should determine whether the ServiceMonitor is enabled",
 			func(mdb *MariaDB, expected bool) {
