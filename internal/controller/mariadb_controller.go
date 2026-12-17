@@ -164,6 +164,10 @@ func (r *MariaDBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			Reconcile: r.reconcileRBAC,
 		},
 		{
+			Name:      "ReplicaSQLThreads",
+			Reconcile: r.reconcileReplicaSQLThreads,
+		},
+		{
 			Name:      "Init",
 			Reconcile: r.reconcileInit,
 		},
@@ -285,6 +289,10 @@ func requeueResult(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Resu
 	result := periodicRequeueResult(ctx, mdb)
 	if after, ok := untilReplicaErrorThreshold(mdb, time.Now()); ok && (result.IsZero() || after < result.RequeueAfter) {
 		log.FromContext(ctx).V(1).Info("Replica error below recovery threshold. Requeuing MariaDB...", "after", after)
+		return ctrl.Result{RequeueAfter: after}, nil
+	}
+	if after, ok := untilStoppedSQLThreadCheck(mdb); ok && (result.IsZero() || after < result.RequeueAfter) {
+		log.FromContext(ctx).V(1).Info("Replica SQL thread stopped without error. Requeuing MariaDB...", "after", after)
 		return ctrl.Result{RequeueAfter: after}, nil
 	}
 	return result, nil
