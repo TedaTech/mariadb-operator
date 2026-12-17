@@ -91,6 +91,15 @@ func ValidPodName(meta metav1.ObjectMeta, replicas int, podName string) error {
 	return nil
 }
 
+func GetVolumeClaimTemplate(sts *appsv1.StatefulSet, volume string) *corev1.PersistentVolumeClaim {
+	for i := range sts.Spec.VolumeClaimTemplates {
+		if sts.Spec.VolumeClaimTemplates[i].Name == volume {
+			return &sts.Spec.VolumeClaimTemplates[i]
+		}
+	}
+	return nil
+}
+
 func GetStorageSize(sts *appsv1.StatefulSet, storageVolume string) *resource.Quantity {
 	for _, vctpl := range sts.Spec.VolumeClaimTemplates {
 		if vctpl.Name == storageVolume {

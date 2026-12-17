@@ -101,6 +101,7 @@ func TestOperatorHelmCurrentNamespaceOnly(t *testing.T) {
 		"templates/webhook/certificate.yaml",
 		"templates/webhook/config.yaml",
 		"templates/webhook/deployment.yaml",
+		"templates/webhook/rbac.yaml",
 		"templates/webhook/service.yaml",
 		"templates/webhook/serviceaccount.yaml",
 		"templates/webhook/servicemonitor.yaml",
@@ -142,6 +143,7 @@ func TestOperatorHelmClusterWide(t *testing.T) {
 		"templates/webhook/certificate.yaml",
 		"templates/webhook/config.yaml",
 		"templates/webhook/deployment.yaml",
+		"templates/webhook/rbac.yaml",
 		"templates/webhook/service.yaml",
 		"templates/webhook/serviceaccount.yaml",
 	}
@@ -198,6 +200,7 @@ func TestOperatorHelmWebhook(t *testing.T) {
 	expectedTemplates := []string{
 		"templates/webhook/config.yaml",
 		"templates/webhook/deployment.yaml",
+		"templates/webhook/rbac.yaml",
 		"templates/webhook/service.yaml",
 		"templates/webhook/serviceaccount.yaml",
 	}
@@ -213,6 +216,7 @@ func TestOperatorHelmWebhook(t *testing.T) {
 	unexpectedTemplates = []string{
 		"templates/webhook/config.yaml",
 		"templates/webhook/deployment.yaml",
+		"templates/webhook/rbac.yaml",
 		"templates/webhook/service.yaml",
 		"templates/webhook/serviceaccount.yaml",
 		"templates/webhook/pdb.yaml",

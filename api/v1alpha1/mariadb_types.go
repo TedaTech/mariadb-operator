@@ -84,7 +84,7 @@ type Storage struct {
 	// If not provided, the default 'StorageClass' configured in the cluster is used.
 	// +optional
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
-	StorageClassName string `json:"storageClassName,omitempty" webhook:"inmutable"`
+	StorageClassName string `json:"storageClassName,omitempty"`
 	// ResizeInUseVolumes indicates whether the PVCs can be resized. The 'StorageClassName' used should have 'allowVolumeExpansion' set to 'true' to allow resizing.
 	// It defaults to true.
 	// +optional
@@ -184,6 +184,14 @@ func (s *Storage) GetSize() *resource.Quantity {
 		return s.Size
 	}
 	return nil
+}
+
+func (s *Storage) GetStorageClassName() string {
+	if s.StorageClassName != "" {
+		return s.StorageClassName
+	}
+	vctpl := ptr.Deref(s.VolumeClaimTemplate, VolumeClaimTemplate{})
+	return ptr.Deref(vctpl.StorageClassName, "")
 }
 
 func (s *Storage) shouldUpdateVolumeClaimTemplate() bool {

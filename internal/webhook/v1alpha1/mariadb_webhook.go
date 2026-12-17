@@ -7,11 +7,15 @@ import (
 	"reflect"
 
 	"github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/builder"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/datastructures"
 	galerakeys "github.com/mariadb-operator/mariadb-operator/v26/pkg/galera/config/keys"
+	stsobj "github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
+	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -22,7 +26,7 @@ var mariadblog = logf.Log.WithName("mariadb-resource")
 // SetupMariaDBWebhookWithManager registers the webhook for MariaDB in the manager.
 func SetupMariaDBWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &v1alpha1.MariaDB{}).
-		WithValidator(&MariaDBCustomValidator{}).
+		WithValidator(&MariaDBCustomValidator{statefulSetReader: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -30,7 +34,9 @@ func SetupMariaDBWebhookWithManager(mgr ctrl.Manager) error {
 
 // MariaDBCustomValidator struct is responsible for validating the MariaDB resource
 // when it is created, updated, or deleted.
-type MariaDBCustomValidator struct{}
+type MariaDBCustomValidator struct {
+	statefulSetReader client.Reader
+}
 
 var _ admission.Validator[*v1alpha1.MariaDB] = &MariaDBCustomValidator{}
 
@@ -82,7 +88,10 @@ func (v *MariaDBCustomValidator) ValidateUpdate(ctx context.Context, oldMariadb,
 		}
 	}
 
-	return nil, validateUpdateStorage(mariadb, oldMariadb)
+	if err := validateUpdateStorage(mariadb, oldMariadb); err != nil {
+		return nil, err
+	}
+	return nil, v.validateUpdateStorageClass(ctx, mariadb, oldMariadb)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type MariaDB.
@@ -261,6 +270,32 @@ func validateUpdateStorage(mariadb, old *v1alpha1.MariaDB) error {
 			field.NewPath("spec").Child("storage"),
 			mariadb.Spec.Storage,
 			"Storage size cannot be decreased",
+		)
+	}
+	return nil
+}
+
+func (v *MariaDBCustomValidator) validateUpdateStorageClass(ctx context.Context, mariadb, old *v1alpha1.MariaDB) error {
+	storageClassName := mariadb.Spec.Storage.GetStorageClassName()
+	if storageClassName == old.Spec.Storage.GetStorageClassName() {
+		return nil
+	}
+	storageClassPath := field.NewPath("spec").Child("storage").Child("storageClassName")
+
+	var sts appsv1.StatefulSet
+	if err := v.statefulSetReader.Get(ctx, client.ObjectKeyFromObject(mariadb), &sts); err != nil {
+		return field.Invalid(
+			storageClassPath,
+			storageClassName,
+			fmt.Sprintf("storage class can only change once the StatefulSet uses it, and the StatefulSet could not be read: %v", err),
+		)
+	}
+	vctpl := stsobj.GetVolumeClaimTemplate(&sts, builder.StorageVolume)
+	if vctpl == nil || ptr.Deref(vctpl.Spec.StorageClassName, "") != storageClassName {
+		return field.Invalid(
+			storageClassPath,
+			storageClassName,
+			fmt.Sprintf("storage class can only change once the '%s' volume claim template of StatefulSet '%s' uses it", builder.StorageVolume, sts.Name),
 		)
 	}
 	return nil
