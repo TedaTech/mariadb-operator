@@ -295,7 +295,11 @@ func (v *MariaDBCustomValidator) validateUpdateStorageClass(ctx context.Context,
 		return field.Invalid(
 			storageClassPath,
 			storageClassName,
-			fmt.Sprintf("storage class can only change once the '%s' volume claim template of StatefulSet '%s' uses it", builder.StorageVolume, sts.Name),
+			fmt.Sprintf(
+				"storage class can only change once the '%s' volume claim template of StatefulSet '%s' uses it",
+				builder.StorageVolume,
+				sts.Name,
+			),
 		)
 	}
 	return nil
