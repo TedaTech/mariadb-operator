@@ -33,7 +33,7 @@ restarted are never archived**, while the archiver reports success. See commit
 Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
-Everything here is a bug fix against upstream behaviour, except commits 25 and 38.
+Everything here is a bug fix against upstream behaviour, except commits 25, 38 and 39.
 There is no new configuration, except commit 27's
 `k8s.mariadb.com/replica-recovery-force` annotation. There are two CRD changes,
 both status-only; apply the CRDs from this release's `deploy/crds/crds.yaml`, or
@@ -110,6 +110,7 @@ in CI until 2026-08-21 — see its section.
 | 36 | `fix(switchover): refuse a switchover whose replicas cannot sync, before locking the primary` | not filed |
 | 37 | `fix(switchover): release the primary when the replica sync fails` | not filed |
 | 38 | `feat(pitr): archive binary logs of a standalone MariaDB` — **the second exception to "bug fixes only"** | upstream lists standalone PITR as planned in `docs/pitr.md` |
+| 39 | `feat(webhook): let a MariaDB's storage class follow its StatefulSet` — **the third exception to "bug fixes only"; the webhook needs `get` on StatefulSets** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -695,6 +696,30 @@ standalone's backup now first runs `FLUSH PRIVILEGES`, which is binary logged,
 when `gtid_binlog_pos` is empty. Everything else is gated by `HasDataPlaneAgent`, which equals
 `IsHAEnabled` for every MariaDB without the reference, so no existing MariaDB
 rolls on upgrade. Adding the reference restarts the standalone once.
+
+### 30 — a MariaDB cannot record a storage class move (commit 39)
+
+platformop moves an HA MariaDB to a new storage class itself: it rebuilds each
+member on a claim of the new class, switches the primary, and recreates the
+StatefulSet with the new claim template class while the MariaDB is suspended.
+`spec.storage.storageClassName` was immutable, so the MariaDB kept the old
+class; on 2026-12-17 edunorm `productionv2`, gruntjes `production` and tdconnect
+`production` said `local-encrypted` while their StatefulSets and PVCs were on
+`local`, and a StatefulSet recreated from the MariaDB would have brought the old
+class back. Commit 39 lets the class change only once it is done: the webhook
+compares the effective class (`storageClassName`, else
+`volumeClaimTemplate.storageClassName`) of the old and new MariaDB, and a
+change is accepted only when the `storage` claim template of the existing
+StatefulSet already has the new class. A change with no move behind it, a
+missing StatefulSet or a StatefulSet the webhook cannot read is rejected, so the
+class never becomes a setting that does nothing. Galera uses the same field and
+the same rule. A `volumeClaimTemplate` class change without `storageClassName`
+was accepted before and silently ignored; it now follows the same rule. The
+operator itself never acts on the class: nothing restarts and the StatefulSet
+is not touched. The webhook reads the StatefulSet with an uncached `get`, which
+its ServiceAccount needs: the chart's `templates/webhook/rbac.yaml` grants it;
+a deployment from the upstream chart must grant it separately, or every class
+change stays rejected.
 
 ## Evidence
 
