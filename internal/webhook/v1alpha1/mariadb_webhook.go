@@ -82,7 +82,7 @@ func (v *MariaDBCustomValidator) ValidateUpdate(ctx context.Context, oldMariadb,
 		}
 	}
 
-	return nil, validateUpdateStorage(mariadb, oldMariadb)
+	return nil, nil
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type MariaDB.
@@ -244,23 +244,6 @@ func validateStorage(mariadb *v1alpha1.MariaDB) error {
 			field.NewPath("spec").Child("storage"),
 			mariadb.Spec.Storage,
 			err.Error(),
-		)
-	}
-	return nil
-}
-
-func validateUpdateStorage(mariadb, old *v1alpha1.MariaDB) error {
-	if err := validateStorage(mariadb); err != nil {
-		return err
-	}
-	currentSize := mariadb.Spec.Storage.GetSize()
-	oldSize := old.Spec.Storage.GetSize()
-
-	if currentSize != nil && oldSize != nil && currentSize.Cmp(*oldSize) < 0 {
-		return field.Invalid(
-			field.NewPath("spec").Child("storage"),
-			mariadb.Spec.Storage,
-			"Storage size cannot be decreased",
 		)
 	}
 	return nil

@@ -33,7 +33,7 @@ restarted are never archived**, while the archiver reports success. See commit
 Base: upstream tag `v26.10.2`. Release line: `teda/26.10.2`.
 Image: `ghcr.io/tedatech/mariadb-operator:26.10.2-teda.N`.
 
-Everything here is a bug fix against upstream behaviour, except commits 25 and 38.
+Everything here is a bug fix against upstream behaviour, except commits 25, 38 and 40.
 There is no new configuration, except commit 27's
 `k8s.mariadb.com/replica-recovery-force` annotation. There are two CRD changes,
 both status-only; apply the CRDs from this release's `deploy/crds/crds.yaml`, or
@@ -110,6 +110,7 @@ in CI until 2026-08-21 — see its section.
 | 36 | `fix(switchover): refuse a switchover whose replicas cannot sync, before locking the primary` | not filed |
 | 37 | `fix(switchover): release the primary when the replica sync fails` | not filed |
 | 38 | `feat(pitr): archive binary logs of a standalone MariaDB` — **the second exception to "bug fixes only"** | upstream lists standalone PITR as planned in `docs/pitr.md` |
+| 40 | `feat(storage): admit a smaller storage size and never shrink a volume` — **an exception to "bug fixes only"** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -695,6 +696,21 @@ standalone's backup now first runs `FLUSH PRIVILEGES`, which is binary logged,
 when `gtid_binlog_pos` is empty. Everything else is gated by `HasDataPlaneAgent`, which equals
 `IsHAEnabled` for every MariaDB without the reference, so no existing MariaDB
 rolls on upgrade. Adding the reference restarts the standalone once.
+
+### 31 — a MariaDB cannot record a smaller volume (commit 40)
+
+platformop shrinks an HA MariaDB's volumes itself: it rebuilds each member onto
+a fresh, smaller claim and recreates the StatefulSet with the smaller claim
+template. Cozystack then renders the MariaDB with the smaller
+`spec.storage.size`, which upstream rejects twice: the webhook refuses any
+size below the old one, and `Storage.Validate` refuses a `size` below the
+`volumeClaimTemplate` request the operator defaulted from the old size. Had it
+been admitted, `reconcileStorage` would have failed every reconcile with
+`cannot decrease storage size`. Commit 40 admits the smaller size, and
+`reconcileStorage` treats a size at or below the StatefulSet claim template as
+nothing to do: no PVC patch, no StatefulSet recreate, no condition. Growth is
+unchanged. The operator itself never shrinks anything; a smaller size takes
+effect only on claims created after the StatefulSet is recreated with it.
 
 ## Evidence
 

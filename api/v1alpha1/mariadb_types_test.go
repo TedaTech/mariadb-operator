@@ -1605,7 +1605,7 @@ var _ = Describe("MariaDB types", func() {
 						},
 					},
 				},
-				true,
+				false,
 			),
 			Entry(
 				"Storage increase",

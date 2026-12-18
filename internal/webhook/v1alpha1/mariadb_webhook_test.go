@@ -948,7 +948,7 @@ var _ = Describe("v1alpha1.MariaDB webhook", func() {
 				func(mdb *v1alpha1.MariaDB) {
 					mdb.Spec.Storage.Size = ptr.To(resource.MustParse("50Mi"))
 				},
-				true,
+				false,
 			),
 			Entry(
 				"Updating MyCnf",

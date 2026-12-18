@@ -56,12 +56,8 @@ func (r *MariaDBReconciler) reconcileStorage(ctx context.Context, mariadb *maria
 	if desiredSize == nil {
 		return ctrl.Result{}, errors.New("invalid desired storage size")
 	}
-	sizeCmp := desiredSize.Cmp(*existingSize)
-	if sizeCmp == 0 {
+	if desiredSize.Cmp(*existingSize) <= 0 {
 		return ctrl.Result{}, nil
-	}
-	if sizeCmp < 0 {
-		return ctrl.Result{}, fmt.Errorf("cannot decrease storage size from '%s' to '%s'", existingSize, desiredSize)
 	}
 
 	if err := r.patchStatus(ctx, mariadb, func(status *mariadbv1alpha1.MariaDBStatus) error {
