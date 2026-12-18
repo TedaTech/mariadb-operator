@@ -184,7 +184,7 @@ func (b *Builder) BuildPhysicalBackupJob(key types.NamespacedName, backup *maria
 		),
 		command.WithBackupContentType(mariadbv1alpha1.BackupContentTypePhysical),
 		command.WithPhysicalBackupMeta(
-			mariadb.IsPointInTimeRecoveryEnabled(),
+			mariadb.RecordsPhysicalBackupGtid(),
 			client.ObjectKeyFromObject(backup),
 		),
 		command.WithCleanupTargetFile(physicalBackupShouldCleanupTargetFile(backup)),
@@ -234,7 +234,7 @@ func (b *Builder) BuildPhysicalBackupJob(key types.NamespacedName, backup *maria
 		return nil, err
 	}
 	initContainers = append(initContainers, *mariadbBackupContainer)
-	if mariadb.IsPointInTimeRecoveryEnabled() {
+	if mariadb.RecordsPhysicalBackupGtid() {
 		mariadbBackupMetaContainer, err := b.jobMariadbContainerWithName(
 			"backup-meta",
 			cmd.MariadbBackupMeta(),
@@ -1223,7 +1223,7 @@ func jobPhysicalBackupVolumesWithSA(storageVolume mariadbv1alpha1.StorageVolumeS
 	abs *mariadbv1alpha1.AzureBlob, mariadb *mariadbv1alpha1.MariaDB, podIndex *int) ([]corev1.Volume, []corev1.VolumeMount) {
 	volumes, volumeMounts := jobPhysicalBackupVolumes(storageVolume, s3, abs, mariadb, podIndex)
 
-	if mariadb.IsPointInTimeRecoveryEnabled() {
+	if mariadb.RecordsPhysicalBackupGtid() {
 		serviceAccountVolume, serviceAccountVolumeMount := serviceAccountVolumes()
 		volumes = append(volumes, serviceAccountVolume)
 		volumeMounts = append(volumeMounts, serviceAccountVolumeMount)

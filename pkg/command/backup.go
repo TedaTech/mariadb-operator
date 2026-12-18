@@ -305,7 +305,7 @@ func (b *BackupCommand) MariadbBackup(mariadb *mariadbv1alpha1.MariaDB, backupFi
 			b.getTargetFilePath(),
 		),
 	}
-	if mariadb.IsStandalonePointInTimeRecoveryEnabled() {
+	if mariadb.HasStandaloneBinaryLog() {
 		cmds = append(cmds, anchorBinlogTimelineCmd(connFlags, strings.Join(b.tlsArgs(mariadb), " ")))
 	}
 	cmds = append(cmds, fmt.Sprintf(

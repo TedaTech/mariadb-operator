@@ -91,6 +91,12 @@ func (v *MariaDBCustomValidator) ValidateUpdate(ctx context.Context, oldMariadb,
 	if err := validateUpdateStorage(mariadb, oldMariadb); err != nil {
 		return nil, err
 	}
+	if err := validateUpdateCurrentPrimaryPodKept(mariadb, oldMariadb); err != nil {
+		return nil, err
+	}
+	if err := validateUpdateLeaveMultiCluster(mariadb, oldMariadb); err != nil {
+		return nil, err
+	}
 	return nil, v.validateUpdateStorageClass(ctx, mariadb, oldMariadb)
 }
 
@@ -305,6 +311,44 @@ func (v *MariaDBCustomValidator) validateUpdateStorageClass(ctx context.Context,
 	return nil
 }
 
+func validateUpdateCurrentPrimaryPodKept(mariadb, old *v1alpha1.MariaDB) error {
+	if !old.IsReplicationEnabled() || old.Status.CurrentPrimaryPodIndex == nil {
+		return nil
+	}
+	currentPrimaryPodIndex := *old.Status.CurrentPrimaryPodIndex
+	if !mariadb.IsReplicationEnabled() && currentPrimaryPodIndex != 0 {
+		return field.Invalid(
+			field.NewPath("spec").Child("replication").Child("enabled"),
+			false,
+			fmt.Sprintf("replication can only be disabled while the primary is Pod 0, it is Pod %d: switch the primary first",
+				currentPrimaryPodIndex),
+		)
+	}
+	if mariadb.Spec.Replicas < old.Spec.Replicas && currentPrimaryPodIndex >= int(mariadb.Spec.Replicas) {
+		return field.Invalid(
+			field.NewPath("spec").Child("replicas"),
+			mariadb.Spec.Replicas,
+			fmt.Sprintf("replicas can not be decreased past the primary, Pod %d: switch the primary first", currentPrimaryPodIndex),
+		)
+	}
+	return nil
+}
+
+func validateUpdateLeaveMultiCluster(mariadb, old *v1alpha1.MariaDB) error {
+	if mariadb.IsMultiClusterEnabled() || !old.IsMultiClusterEnabled() || old.Status.CurrentMultiClusterPrimary == nil {
+		return nil
+	}
+	if *old.Status.CurrentMultiClusterPrimary != old.Name {
+		return field.Invalid(
+			field.NewPath("spec").Child("multiCluster"),
+			mariadb.Spec.MultiCluster,
+			fmt.Sprintf("only the multi-cluster primary can leave multi-cluster, the current primary is %s: promote this cluster first",
+				*old.Status.CurrentMultiClusterPrimary),
+		)
+	}
+	return nil
+}
+
 func validateRootPassword(mariadb *v1alpha1.MariaDB) error {
 	if mariadb.IsRootPasswordEmpty() && mariadb.IsRootPasswordDefined() {
 		return field.Invalid(
@@ -354,14 +398,6 @@ func validateMultiCluster(mariadb *v1alpha1.MariaDB) error {
 	if !multiCluster.Enabled {
 		return nil
 	}
-	if !mariadb.IsGaleraEnabled() && !mariadb.IsReplicationEnabled() {
-		return field.Invalid(
-			field.NewPath("spec").Child("multiCluster").Child("enabled"),
-			multiCluster.Enabled,
-			"either replication or Galera must be enabled when multi-cluster is enabled.",
-		)
-	}
-
 	if multiCluster.Primary == "" {
 		return field.Invalid(
 			field.NewPath("spec").Child("multiCluster").Child("primary"),

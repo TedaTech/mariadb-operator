@@ -3,6 +3,9 @@ package v1alpha1
 import (
 	"fmt"
 
+	"github.com/mariadb-operator/mariadb-operator/v26/pkg/metadata"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
 
@@ -85,4 +88,42 @@ func (m *MariaDB) IsMultiClusterSwitchoverPending() bool {
 // IsMultiClusterPrimaryReplica determines whether a given Pod index is a primary Pod in a replica cluster.
 func (m *MariaDB) IsMultiClusterPrimaryReplica(podIndex int) bool {
 	return m.IsMultiClusterReplica() && m.Status.CurrentPrimaryPodIndex != nil && *m.Status.CurrentPrimaryPodIndex == podIndex
+}
+
+func (m *MariaDB) IsStandaloneMultiClusterMember() bool {
+	return m.IsMultiClusterEnabled() && !m.IsHAEnabled()
+}
+
+func (m *MariaDB) HasLeftMultiCluster() bool {
+	return !m.IsMultiClusterEnabled() && m.Status.CurrentMultiClusterPrimary != nil
+}
+
+func (m *MariaDB) BootstrapPhysicalBackupRef() *LocalObjectReference {
+	if m.Spec.BootstrapFrom == nil || m.Spec.BootstrapFrom.BackupRef == nil || m.Spec.BootstrapFrom.BackupRef.Kind != PhysicalBackupKind {
+		return nil
+	}
+	return m.Spec.BootstrapFrom.BackupRef.LocalReference()
+}
+
+func (m *MariaDB) GtidRestoredFromPhysicalBackup(physicalBackup *PhysicalBackup) (string, bool) {
+	if physicalBackup == nil {
+		return "", false
+	}
+	gtid := physicalBackup.Annotations[metadata.LastGtidAnnotation]
+	lastSchedule := physicalBackup.Status.LastScheduleTime
+	if gtid == "" || lastSchedule == nil {
+		return "", false
+	}
+	complete := meta.FindStatusCondition(physicalBackup.Status.Conditions, ConditionTypeComplete)
+	if complete == nil || complete.Status != metav1.ConditionTrue || complete.Reason != ConditionReasonJobComplete {
+		return "", false
+	}
+	if lastSchedule.After(complete.LastTransitionTime.Time) || !complete.LastTransitionTime.Before(&m.CreationTimestamp) {
+		return "", false
+	}
+	if m.Spec.BootstrapFrom != nil && m.Spec.BootstrapFrom.TargetRecoveryTime != nil &&
+		lastSchedule.After(m.Spec.BootstrapFrom.TargetRecoveryTime.Time) {
+		return "", false
+	}
+	return gtid, true
 }

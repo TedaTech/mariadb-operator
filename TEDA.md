@@ -111,6 +111,7 @@ in CI until 2026-08-21 — see its section.
 | 37 | `fix(switchover): release the primary when the replica sync fails` | not filed |
 | 38 | `feat(pitr): archive binary logs of a standalone MariaDB` — **the second exception to "bug fixes only"** | upstream lists standalone PITR as planned in `docs/pitr.md` |
 | 39 | `feat(webhook): let a MariaDB's storage class follow its StatefulSet` — **the third exception to "bug fixes only"; the webhook needs `get` on StatefulSets** | not filed |
+| 40 | `feat(multicluster): move a MariaDB to a new generation through multi-cluster` — **the fourth exception to "bug fixes only"** | not filed |
 
 Commits 1 and 3 are the two that make failover complete at all. 5 and 6 are the
 ones that act in steady state on a healthy cluster — check those first if a
@@ -720,6 +721,37 @@ is not touched. The webhook reads the StatefulSet with an uncached `get`, which
 its ServiceAccount needs: the chart's `templates/webhook/rbac.yaml` grants it;
 a deployment from the upstream chart must grant it separately, or every class
 change stays rejected.
+
+### 31 — a MariaDB cannot move to a new topology or class without downtime (commit 40)
+
+platformop changes the HA mode, the storage class or the VM cluster of a
+MariaDB by creating generation N+1 beside generation N, replicating into it
+and promoting it. Multi-cluster carried the replication, but only between two
+HA clusters, and a cluster restored from a PhysicalBackup started replicating
+from an empty `gtid_slave_pos` and replayed what the backup already held.
+Commit 40:
+
+- admits a multi-cluster member with `replicas: 1` and no HA. It writes binary
+  logs with `log_slave_updates`, and takes `server_id` and `gtid_domain_id`
+  from `spec.replication` (left `enabled: false`) when set. The operator
+  configures its `multi-cluster` connection itself, since the replication
+  controller does not run for it. The settings live in the default config
+  file, so a running MariaDB that joins multi-cluster picks them up at its next
+  Pod start.
+- records the GTID of every PhysicalBackup of a multi-cluster primary, as for
+  point-in-time recovery, and seeds `gtid_slave_pos` from it before the first
+  `CHANGE MASTER` of a member bootstrapped from that PhysicalBackup. When the
+  annotation cannot be proven to belong to the restored backup, the member
+  refuses to replicate.
+- lets the promoted member leave: removing `spec.multiCluster` resets the
+  `multi-cluster` connection and clears `currentMultiClusterPrimary`. The
+  webhook refuses it while another member is the primary.
+- refuses a replica decrease that would remove the current primary Pod, and
+  disabling replication while the primary is not Pod 0.
+
+`internal/controller/mariadb_controller_multicluster_move_test.go` writes
+during the catch-up and compares `CHECKSUM TABLE` on every Pod for 1→3, 3→1
+and both class changes. CI runs it on PRs into and pushes to `teda/*`.
 
 ## Evidence
 

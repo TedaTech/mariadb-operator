@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - "teda/**"
   pull_request: {}
 
 env:
@@ -128,6 +129,10 @@ jobs:
             echo "Defaulting to basic tests"
             echo "type=basic" >> "$GITHUB_OUTPUT"
           fi
+          if [[ "${{ github.ref }}" == refs/heads/teda/* || "${{ github.base_ref }}" == teda/* ]]; then
+            echo "Detected teda branch. Running multi-cluster move tests."
+            echo "multi_cluster_move=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Cluster
         run: |
@@ -150,6 +155,10 @@ jobs:
       - name: Run multi-cluster integration tests
         if: ${{ steps.test.outputs.type == 'full' }}
         run: make test-int-multi-cluster
+
+      - name: Run multi-cluster move integration tests
+        if: ${{ steps.test.outputs.multi_cluster_move == 'true' && steps.test.outputs.type != 'full' }}
+        run: make TEST_ARGS="--focus='multi-cluster move'" test-int
 
       - name: Post Test Debugging (on failure)
         if: failure()

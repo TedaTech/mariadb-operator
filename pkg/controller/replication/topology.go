@@ -9,6 +9,7 @@ import (
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	builderpki "github.com/mariadb-operator/mariadb-operator/v26/pkg/builder/pki"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/refresolver"
+	replicationresources "github.com/mariadb-operator/mariadb-operator/v26/pkg/replication"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/sql"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/statefulset"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/version"
@@ -364,9 +365,8 @@ func (m *multiClusterTopology) ConfigurePrimary(ctx context.Context, client *sql
 	if m.mariadb.IsMultiClusterPrimary() {
 		if m.mariadb.IsReplicationEnabled() {
 			return m.singleCluster.ConfigurePrimary(ctx, client)
-		} else if m.mariadb.IsGaleraEnabled() {
-			return nil // noop: clustering managed by Galera
 		}
+		return nil // noop: clustering managed by Galera, or a standalone primary
 	} else if m.mariadb.IsMultiClusterReplica() {
 		return m.configurePrimaryReplica(ctx, client)
 	}
@@ -418,9 +418,14 @@ func (m *multiClusterTopology) configurePrimaryReplica(ctx context.Context, clie
 	if err := client.ResetSlave(ctx); err != nil {
 		return fmt.Errorf("error resetting local slave: %v", err)
 	}
+	if err := m.seedGtidSlavePosFromBootstrapBackup(ctx, client); err != nil {
+		return fmt.Errorf("error seeding gtid_slave_pos from the bootstrap PhysicalBackup: %v", err)
+	}
 
-	if err := m.userSqlReconciler.reconcileReplUserSql(ctx, client); err != nil {
-		return fmt.Errorf("error reconciling replication user SQL: %v", err)
+	if m.mariadb.IsHAEnabled() {
+		if err := m.userSqlReconciler.reconcileReplUserSql(ctx, client); err != nil {
+			return fmt.Errorf("error reconciling replication user SQL: %v", err)
+		}
 	}
 	if err := m.configurePrimaryReplicaConnection(ctx, client); err != nil {
 		return fmt.Errorf("error changing master in primary replica: %v", err)
@@ -474,6 +479,44 @@ func (m *multiClusterTopology) configurePrimaryReplicaConnection(ctx context.Con
 		return fmt.Errorf("error starting primary replica slave: %v", err)
 	}
 	return nil
+}
+
+func (m *multiClusterTopology) seedGtidSlavePosFromBootstrapBackup(ctx context.Context, client *sql.Client) error {
+	backupRef := m.mariadb.BootstrapPhysicalBackupRef()
+	if backupRef == nil || m.mariadb.IsGaleraEnabled() || m.mariadb.HasConfiguredReplication() {
+		return nil
+	}
+	if _, err := client.ReplicaStatus(ctx, m.logger, sql.WithConnectionName(MultiClusterReplicaConnectionName)); err == nil {
+		return nil
+	} else if !sql.IsConnectionNotExists(err) {
+		return fmt.Errorf("error getting primary replica status: %v", err)
+	}
+
+	physicalBackup, err := m.refResolver.PhysicalBackup(ctx, backupRef, m.mariadb.Namespace)
+	if err != nil {
+		return fmt.Errorf("error getting PhysicalBackup %s: %v", backupRef.Name, err)
+	}
+	backupGtid, ok := m.mariadb.GtidRestoredFromPhysicalBackup(physicalBackup)
+	if !ok {
+		return fmt.Errorf("refusing to replicate from the primary cluster: the GTID of the restored PhysicalBackup %s is unknown",
+			backupRef.Name)
+	}
+	gtidCurrentPos, err := client.GtidCurrentPos(ctx)
+	if err != nil {
+		return fmt.Errorf("error getting gtid_current_pos: %v", err)
+	}
+	gtidSlavePos, err := replicationresources.AdvanceToBackupGtid(gtidCurrentPos, backupGtid)
+	if err != nil {
+		return fmt.Errorf("error advancing gtid_current_pos %s to the backup GTID %s: %v", gtidCurrentPos, backupGtid, err)
+	}
+	m.logger.Info("Seeding gtid_slave_pos from the bootstrap PhysicalBackup", "physicalbackup", backupRef.Name,
+		"backup-gtid", backupGtid, "gtid", gtidSlavePos)
+	if m.mariadb.IsHAEnabled() {
+		if err := client.ResetBinlogState(ctx, gtidSlavePos); err != nil {
+			return fmt.Errorf("error starting the binary log at the backup GTID: %v", err)
+		}
+	}
+	return client.SetGtidSlavePos(ctx, gtidSlavePos)
 }
 
 func (m *multiClusterTopology) configureSecondaryReplica(ctx context.Context, client *sql.Client, primaryPodIndex int,

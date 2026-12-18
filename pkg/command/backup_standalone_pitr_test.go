@@ -21,6 +21,17 @@ func TestMariadbBackupAnchorsTheBinlogTimelineOfAStandaloneWithPointInTimeRecove
 			wantAnchor: true,
 		},
 		{
+			name: "standalone multi-cluster member",
+			spec: mariadbv1alpha1.MariaDBSpec{
+				Replicas: 1,
+				MultiCluster: &mariadbv1alpha1.MultiCluster{
+					Enabled:          true,
+					MultiClusterSpec: mariadbv1alpha1.MultiClusterSpec{Primary: "mariadb"},
+				},
+			},
+			wantAnchor: true,
+		},
+		{
 			name: "standalone",
 			spec: mariadbv1alpha1.MariaDBSpec{Replicas: 1},
 		},

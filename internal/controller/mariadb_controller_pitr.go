@@ -26,7 +26,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -172,7 +171,7 @@ type gtidCurrentPosReader interface {
 
 func restoredServerStartGtid(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
 	physicalBackup *mariadbv1alpha1.PhysicalBackup, server gtidCurrentPosReader) (string, error) {
-	if gtid, ok := restoredPhysicalBackupGtid(mdb, physicalBackup); ok {
+	if gtid, ok := mdb.GtidRestoredFromPhysicalBackup(physicalBackup); ok {
 		return gtid, nil
 	}
 	gtid, err := server.GtidCurrentPos(ctx)
@@ -180,29 +179,6 @@ func restoredServerStartGtid(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
 		return "", fmt.Errorf("error getting gtid_current_pos: %v", err)
 	}
 	return gtid, nil
-}
-
-func restoredPhysicalBackupGtid(mdb *mariadbv1alpha1.MariaDB, physicalBackup *mariadbv1alpha1.PhysicalBackup) (string, bool) {
-	if physicalBackup == nil {
-		return "", false
-	}
-	gtid := physicalBackup.Annotations[metadata.LastGtidAnnotation]
-	lastSchedule := physicalBackup.Status.LastScheduleTime
-	if gtid == "" || lastSchedule == nil {
-		return "", false
-	}
-	complete := meta.FindStatusCondition(physicalBackup.Status.Conditions, mariadbv1alpha1.ConditionTypeComplete)
-	if complete == nil || complete.Status != metav1.ConditionTrue || complete.Reason != mariadbv1alpha1.ConditionReasonJobComplete {
-		return "", false
-	}
-	if lastSchedule.After(complete.LastTransitionTime.Time) || !complete.LastTransitionTime.Before(&mdb.CreationTimestamp) {
-		return "", false
-	}
-	if mdb.Spec.BootstrapFrom != nil && mdb.Spec.BootstrapFrom.TargetRecoveryTime != nil &&
-		lastSchedule.After(mdb.Spec.BootstrapFrom.TargetRecoveryTime.Time) {
-		return "", false
-	}
-	return gtid, true
 }
 
 func (r *MariaDBReconciler) restoredPhysicalBackup(ctx context.Context,

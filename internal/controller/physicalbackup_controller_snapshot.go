@@ -415,7 +415,7 @@ func (r *PhysicalBackupReconciler) waitForProvisionedSnapshots(ctx context.Conte
 
 func (r *PhysicalBackupReconciler) patchPhysicalBackup(ctx context.Context, backup *mariadbv1alpha1.PhysicalBackup,
 	mariadb *mariadbv1alpha1.MariaDB, gtid *string, logger logr.Logger) error {
-	if !mariadb.IsPointInTimeRecoveryEnabled() || gtid == nil {
+	if !mariadb.RecordsPhysicalBackupGtid() || gtid == nil {
 		return nil
 	}
 	logger.V(1).Info("Patching PhysicalBackup with GTID...", "physicalbackup", backup.Name, "gtid", *gtid)

@@ -1121,6 +1121,14 @@ func (m *MariaDB) IsStandalonePointInTimeRecoveryEnabled() bool {
 	return !m.IsHAEnabled() && m.IsPointInTimeRecoveryEnabled()
 }
 
+func (m *MariaDB) HasStandaloneBinaryLog() bool {
+	return m.IsStandalonePointInTimeRecoveryEnabled() || m.IsStandaloneMultiClusterMember()
+}
+
+func (m *MariaDB) RecordsPhysicalBackupGtid() bool {
+	return m.IsPointInTimeRecoveryEnabled() || m.IsMultiClusterPrimary()
+}
+
 // HasDataPlaneAgent indicates whether the MariaDB Pods run the data-plane agent sidecar.
 func (m *MariaDB) HasDataPlaneAgent() bool {
 	return m.IsHAEnabled() || m.IsPointInTimeRecoveryEnabled()

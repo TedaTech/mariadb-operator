@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/hashicorp/go-multierror"
@@ -18,6 +19,9 @@ import (
 func (r *MariaDBReconciler) reconcileMultiCluster(ctx context.Context, mdb *mariadbv1alpha1.MariaDB) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithName("multi-cluster")
 
+	if mdb.HasLeftMultiCluster() {
+		return ctrl.Result{}, r.leaveMultiCluster(ctx, mdb, logger)
+	}
 	shouldReconcile, err := r.shouldReconcileMultiCluster(ctx, mdb, logger)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("error determining whether multi-cluster should be reconciled: %v", err)
@@ -37,7 +41,7 @@ func (r *MariaDBReconciler) reconcileMultiCluster(ctx context.Context, mdb *mari
 		})
 	}
 	if primary == currentPrimary {
-		return ctrl.Result{}, nil
+		return r.reconcileStandaloneReplicaConnection(ctx, mdb, logger)
 	}
 
 	if mdb.IsMultiClusterPrimary() {
@@ -57,6 +61,56 @@ func (r *MariaDBReconciler) reconcileMultiCluster(ctx context.Context, mdb *mari
 		status.CurrentMultiClusterPrimary = &primary
 		return nil
 	})
+}
+
+func (r *MariaDBReconciler) leaveMultiCluster(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, logger logr.Logger) error {
+	logger.Info("Leaving multi-cluster")
+	if err := r.resetPrimaryReplicaConnection(ctx, mdb, logger); err != nil {
+		return fmt.Errorf("error resetting primary replica connection: %v", err)
+	}
+	return r.patchStatus(ctx, mdb, func(status *mariadbv1alpha1.MariaDBStatus) error {
+		status.CurrentMultiClusterPrimary = nil
+		if !mdb.IsReplicationEnabled() {
+			status.Replication = nil
+		}
+		return nil
+	})
+}
+
+func standaloneReplicaConnectionNeedsConfiguration(mdb *mariadbv1alpha1.MariaDB) bool {
+	if !mdb.IsStandaloneMultiClusterMember() || !mdb.IsMultiClusterReplica() || mdb.Status.CurrentPrimary == nil {
+		return false
+	}
+	roles := ptr.Deref(mdb.Status.Replication, mariadbv1alpha1.ReplicationStatus{}).Roles
+	role, ok := roles[*mdb.Status.CurrentPrimary]
+	return !ok || role != mariadbv1alpha1.ReplicationRolePrimaryReplica
+}
+
+func (r *MariaDBReconciler) reconcileStandaloneReplicaConnection(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
+	logger logr.Logger) (ctrl.Result, error) {
+	if !standaloneReplicaConnectionNeedsConfiguration(mdb) {
+		return ctrl.Result{}, nil
+	}
+	client, err := sql.NewInternalClientWithPodIndex(ctx, mdb, r.RefResolver, *mdb.Status.CurrentPrimaryPodIndex)
+	if err != nil {
+		logger.V(1).Info("Error getting standalone primary replica client", "err", err)
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+	defer client.Close()
+
+	_, err = client.ReplicaStatus(ctx, logger, sql.WithConnectionName(replicationctrl.MultiClusterReplicaConnectionName))
+	if err == nil {
+		return ctrl.Result{}, nil
+	}
+	if !sql.IsConnectionNotExists(err) {
+		return ctrl.Result{}, fmt.Errorf("error getting standalone primary replica status: %v", err)
+	}
+
+	logger.Info("Configuring standalone primary replica")
+	if err := r.TopologyManager.TopologyForMariaDB(mdb, logger).ConfigurePrimary(ctx, client); err != nil {
+		return ctrl.Result{}, fmt.Errorf("error configuring standalone primary replica: %v", err)
+	}
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
 func (r *MariaDBReconciler) resetPrimaryReplicaConnection(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
@@ -88,10 +142,10 @@ func (r *MariaDBReconciler) resetPrimaryReplicaConnection(ctx context.Context, m
 }
 
 // reconfigurePrimaryClusterGtids filters primary GTIDs based on its gtid_domain_id and sets up the replicas accordingly.
-// This step is reconciled by both replication primary clusters only.
+// This step is reconciled by replication and standalone primary clusters.
 func (r *MariaDBReconciler) reconfigurePrimaryClusterGtids(ctx context.Context, mdb *mariadbv1alpha1.MariaDB,
 	logger logr.Logger) (err error) {
-	if !mdb.IsReplicationEnabled() {
+	if mdb.IsGaleraEnabled() {
 		return nil
 	}
 	logger.Info("Reconfiguring primary GTIDs")
@@ -219,11 +273,8 @@ func (r *MariaDBReconciler) filterReplicaGtidByDomain(ctx context.Context, domai
 }
 
 // reconfigureReplicaClusterGtids sets up primary replica based on its own gtid_binlog_pos and the one from the primary cluster.
-// This step is reconciled by both replication and Galera replica clusters.
+// This step is reconciled by replication, Galera and standalone replica clusters.
 func (r *MariaDBReconciler) reconfigureReplicaClusterGtids(ctx context.Context, mdb *mariadbv1alpha1.MariaDB, logger logr.Logger) error {
-	if !mdb.IsReplicationEnabled() && !mdb.IsGaleraEnabled() {
-		return nil
-	}
 	logger.Info("Reconfiguring replica GTIDs")
 
 	primaryReplicaClient, err := sql.NewInternalClientWithPodIndex(ctx, mdb, r.RefResolver, *mdb.Status.CurrentPrimaryPodIndex)
