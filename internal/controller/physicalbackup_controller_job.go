@@ -255,7 +255,7 @@ func (r *PhysicalBackupReconciler) reconcileRBAC(ctx context.Context, backup *ma
 		return fmt.Errorf("error reconciling ServiceAccount: %v", err)
 	}
 
-	if mariadb.IsPointInTimeRecoveryEnabled() {
+	if mariadb.RecordsPhysicalBackupGtid() {
 		rules := []rbacv1.PolicyRule{
 			{
 				APIGroups: []string{

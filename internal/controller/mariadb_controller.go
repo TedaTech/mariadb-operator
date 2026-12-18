@@ -1284,20 +1284,39 @@ log_slave_updates=ON
 log_bin
 log_basename={{ . }}
 {{- end }}
+{{- with .ServerID }}
+server_id={{ . }}
+{{- end }}
+{{- with .GtidDomainID }}
+gtid_domain_id={{ . }}
+{{- end }}
 `)
 
-	var logBasename string
-	if mariadb.IsStandalonePointInTimeRecoveryEnabled() {
+	var (
+		logBasename  string
+		serverID     *int
+		gtidDomainID *int
+	)
+	if mariadb.HasStandaloneBinaryLog() {
 		logBasename = mariadb.Name
+	}
+	if mariadb.IsStandaloneMultiClusterMember() {
+		replication := ptr.Deref(mariadb.Spec.Replication, mariadbv1alpha1.Replication{})
+		serverID = replication.ServerIDStartIndex
+		gtidDomainID = replication.GtidDomainID
 	}
 	buf := new(bytes.Buffer)
 	err := tpl.Execute(buf, struct {
 		TimeZone        *string
 		LogSlaveUpdates bool
 		LogBasename     string
+		ServerID        *int
+		GtidDomainID    *int
 	}{
-		TimeZone:    mariadb.Spec.TimeZone,
-		LogBasename: logBasename,
+		TimeZone:     mariadb.Spec.TimeZone,
+		LogBasename:  logBasename,
+		ServerID:     serverID,
+		GtidDomainID: gtidDomainID,
 		// See: https://mariadb.com/docs/server/ha-and-performance/standard-replication/replication-and-binary-log-system-variables#log_slave_updates
 		// We set this so:
 		// - We don't have to re-configure the replication in the replica cluster when primary cluster changes

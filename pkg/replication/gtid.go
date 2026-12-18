@@ -388,3 +388,23 @@ func (g GtidGap) String() string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+func AdvanceToBackupGtid(gtidPos, backupGtid string) (string, error) {
+	backup, err := ParseGtid(backupGtid)
+	if err != nil {
+		return "", fmt.Errorf("error parsing backup GTID %s: %v", backupGtid, err)
+	}
+	if gtidPos == "" {
+		return backup.String(), nil
+	}
+	current, err := ParseAllGtids(gtidPos)
+	if err != nil {
+		return "", fmt.Errorf("error parsing GTID position %s: %v", gtidPos, err)
+	}
+	for _, gtid := range current {
+		if gtid.DomainID == backup.DomainID && gtid.SequenceID >= backup.SequenceID {
+			return GtidsToString(MergeByDomain(current)...), nil
+		}
+	}
+	return GtidsToString(MergeByDomain(current, []Gtid{*backup})...), nil
+}

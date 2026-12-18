@@ -79,7 +79,7 @@ func (r *MariaDBReconciler) reconcileStatus(ctx context.Context, mdb *mariadbv1a
 			status.Replication.Replicas = replStatus
 		}
 		// reset replication status after a cluster-level switchover
-		if mdb.IsMultiClusterPrimary() && mdb.IsGaleraEnabled() {
+		if mdb.IsMultiClusterPrimary() && !mdb.IsReplicationEnabled() {
 			status.Replication = nil
 		}
 
@@ -104,8 +104,7 @@ func (r *MariaDBReconciler) reconcileStatus(ctx context.Context, mdb *mariadbv1a
 }
 
 func shouldReconcileReplicationRoleForPod(mdb *mariadbv1alpha1.MariaDB, podIndex int) bool {
-	return mdb.IsReplicationEnabled() ||
-		(mdb.IsGaleraEnabled() && mdb.IsMultiClusterPrimaryReplica(podIndex))
+	return mdb.IsReplicationEnabled() || mdb.IsMultiClusterPrimaryReplica(podIndex)
 }
 
 func (r *MariaDBReconciler) getReplicationRoles(ctx context.Context,
@@ -193,14 +192,12 @@ func (r *MariaDBReconciler) isMultiClusterPrimaryReplica(ctx context.Context, md
 			logger,
 			sql.WithConnectionName(replication.MultiClusterReplicaConnectionName),
 		)
-	} else if mdb.IsGaleraEnabled() {
-		return client.IsReplicationRunning(
-			ctx,
-			logger,
-			sql.WithConnectionName(replication.MultiClusterReplicaConnectionName),
-		)
 	}
-	return false, nil
+	return client.IsReplicationRunning(
+		ctx,
+		logger,
+		sql.WithConnectionName(replication.MultiClusterReplicaConnectionName),
+	)
 }
 
 func shouldReconcileReplicaStatusForPod(mdb *mariadbv1alpha1.MariaDB, podIndex int) bool {
@@ -208,10 +205,8 @@ func shouldReconcileReplicaStatusForPod(mdb *mariadbv1alpha1.MariaDB, podIndex i
 	if mdb.IsMultiClusterEnabled() {
 		if mdb.IsReplicationEnabled() {
 			return isReplica || mdb.IsMultiClusterPrimaryReplica(podIndex)
-		} else if mdb.IsGaleraEnabled() {
-			return mdb.IsMultiClusterPrimaryReplica(podIndex)
 		}
-		return false
+		return mdb.IsMultiClusterPrimaryReplica(podIndex)
 	}
 	return isReplica
 }

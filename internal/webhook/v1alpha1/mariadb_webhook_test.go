@@ -603,10 +603,11 @@ var _ = Describe("v1alpha1.MariaDB webhook", func() {
 				false,
 			),
 			Entry(
-				"Multi-cluster enabled without HA",
+				"Multi-cluster enabled without HA on several replicas",
 				&v1alpha1.MariaDB{
 					ObjectMeta: meta,
 					Spec: v1alpha1.MariaDBSpec{
+						Replicas: 3,
 						MultiCluster: &v1alpha1.MultiCluster{
 							Enabled: true,
 							MultiClusterSpec: v1alpha1.MultiClusterSpec{

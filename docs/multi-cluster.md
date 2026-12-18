@@ -19,6 +19,7 @@ Please refer to the [replication](./replication.md) and [Galera](./galera.md) do
   - [Provisioning process](#provisioning-process)
   - [Scenarios](#scenarios)
 - [Cluster switchover](#cluster-switchover)
+- [Moving to a new generation](#moving-to-a-new-generation)
 - [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
 <!-- /toc -->
@@ -798,6 +799,36 @@ kubectl get mariadb mariadb-eu-south -o jsonpath="{.status}" | jq '{conditions: 
 ```
 
 The `Ready` condition shows `status: "True"`, indicating the cluster is back to normal operation. The `currentMultiClusterPrimary` confirms the cluster is now a replica of `mariadb-eu-central`.
+
+## Moving to a new generation
+
+Multi-cluster also moves a MariaDB to a new generation: another number of replicas, another storage class or another Kubernetes cluster, without losing writes.
+
+1. Take a `PhysicalBackup` of generation N while it is the multi-cluster primary. Its `k8s.mariadb.com/last-gtid` annotation records the GTID of the backup.
+2. Create generation N+1 as a replica member bootstrapped from that backup with `bootstrapFrom.backupRef` of kind `PhysicalBackup`. Before its first `CHANGE MASTER`, the operator seeds `gtid_slave_pos` from the annotation, so replication starts right after the backup. When the GTID cannot be proven to belong to the restored backup, for instance because the backup completed after generation N+1 was created, the operator refuses to replicate.
+3. Freeze generation N with `spec.maintenance.readOnly`, wait until generation N+1 has caught up, and promote it by setting `spec.multiCluster.primary` to itself.
+4. Remove `spec.multiCluster` from generation N+1. The operator resets the `multi-cluster` connection and clears `status.currentMultiClusterPrimary`. Only the multi-cluster primary can leave.
+
+Either generation may be a standalone MariaDB with `replicas: 1` and neither replication nor Galera. A standalone member writes binary logs with `log_slave_updates`, and takes `server_id` and `gtid_domain_id` from `spec.replication` when they are set while `enabled` stays `false`:
+
+```yaml
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata:
+  name: mariadb-eu-central
+spec:
+  replicas: 1
+  replication:
+    enabled: false
+    gtidDomainId: 1
+    serverIdStartIndex: 20
+  multiCluster:
+    enabled: true
+    primary: mariadb-eu-south
+    ...
+```
+
+Give every generation its own `gtid_domain_id` and `server_id`. These settings are written to the default configuration file, so a running MariaDB that joins multi-cluster applies them at its next Pod start.
 
 ## Limitations
 

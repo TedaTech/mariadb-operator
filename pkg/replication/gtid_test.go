@@ -533,3 +533,73 @@ func TestParseGtidGap(t *testing.T) {
 		t.Error("expected an error parsing an invalid primary position")
 	}
 }
+
+func TestAdvanceToBackupGtid(t *testing.T) {
+	tests := []struct {
+		name       string
+		gtidPos    string
+		backupGtid string
+		want       string
+		wantErr    bool
+	}{
+		{
+			name:       "empty position starts at the backup",
+			gtidPos:    "",
+			backupGtid: "0-10-57",
+			want:       "0-10-57",
+		},
+		{
+			name:       "stale position of the backup domain is advanced",
+			gtidPos:    "0-10-12",
+			backupGtid: "0-10-57",
+			want:       "0-10-57",
+		},
+		{
+			name:       "position past the backup is kept",
+			gtidPos:    "0-10-80",
+			backupGtid: "0-10-57",
+			want:       "0-10-80",
+		},
+		{
+			name:       "other domains are kept",
+			gtidPos:    "1-20-3",
+			backupGtid: "0-10-57",
+			want:       "0-10-57,1-20-3",
+		},
+		{
+			name:       "other domains are kept while the backup domain advances",
+			gtidPos:    "0-10-12,1-20-3",
+			backupGtid: "0-10-57",
+			want:       "0-10-57,1-20-3",
+		},
+		{
+			name:       "invalid backup GTID",
+			gtidPos:    "0-10-12",
+			backupGtid: "0-10",
+			wantErr:    true,
+		},
+		{
+			name:       "invalid position",
+			gtidPos:    "0-x-12",
+			backupGtid: "0-10-57",
+			wantErr:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := AdvanceToBackupGtid(tt.gtidPos, tt.backupGtid)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("expected an error, got %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("AdvanceToBackupGtid(%q, %q) = %q, want %q", tt.gtidPos, tt.backupGtid, got, tt.want)
+			}
+		})
+	}
+}
