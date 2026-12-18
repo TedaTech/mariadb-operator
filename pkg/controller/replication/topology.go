@@ -418,6 +418,9 @@ func (m *multiClusterTopology) configurePrimaryReplica(ctx context.Context, clie
 	if err := client.ResetSlave(ctx); err != nil {
 		return fmt.Errorf("error resetting local slave: %v", err)
 	}
+	if err := m.seedGtidSlavePosFromBootstrapBackup(ctx, client); err != nil {
+		return fmt.Errorf("error seeding gtid_slave_pos from the bootstrap PhysicalBackup: %v", err)
+	}
 
 	if m.mariadb.IsHAEnabled() {
 		if err := m.userSqlReconciler.reconcileReplUserSql(ctx, client); err != nil {
@@ -469,9 +472,6 @@ func (m *multiClusterTopology) configurePrimaryReplicaConnection(ctx context.Con
 			builderpki.CACertPath,
 		))
 	}
-	if err := m.seedGtidSlavePosFromBootstrapBackup(ctx, client); err != nil {
-		return fmt.Errorf("error seeding gtid_slave_pos from the bootstrap PhysicalBackup: %v", err)
-	}
 	if err := client.ChangeMaster(ctx, opts...); err != nil {
 		return fmt.Errorf("error executing CHANGE MASTER in primary replica: %v", err)
 	}
@@ -511,6 +511,11 @@ func (m *multiClusterTopology) seedGtidSlavePosFromBootstrapBackup(ctx context.C
 	}
 	m.logger.Info("Seeding gtid_slave_pos from the bootstrap PhysicalBackup", "physicalbackup", backupRef.Name,
 		"backup-gtid", backupGtid, "gtid", gtidSlavePos)
+	if m.mariadb.IsHAEnabled() {
+		if err := client.ResetBinlogState(ctx, gtidSlavePos); err != nil {
+			return fmt.Errorf("error starting the binary log at the backup GTID: %v", err)
+		}
+	}
 	return client.SetGtidSlavePos(ctx, gtidSlavePos)
 }
 
